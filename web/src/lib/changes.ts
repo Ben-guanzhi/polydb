@@ -2,8 +2,9 @@
 // 单元格编辑先在本地排队，Review SQL 后在单个事务内提交，逐条校验影响行数。
 // 契约依据：spec/behavior.md §10（事务单次 finalize）+ docs/plan-tablepro-parity.md §2.
 
-import type { DatabaseKind, QueryRequest, Value } from '../api';
+import type { DatabaseKind, QueryRequest, QueryResult, Value } from '../api';
 import * as api from './api';
+import { isBigIntString } from './bigintSafe';
 
 export type RowChangeType = 'update' | 'insert' | 'delete';
 
@@ -216,7 +217,13 @@ export function valueToLiteral(v: Value, d: Dialect): string {
   if (v === null || v === undefined) return 'NULL';
   if (typeof v === 'number') return String(v);
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-  if (typeof v === 'string') return v === '' ? "''" : d.quoteString(v);
+  if (typeof v === 'string') {
+    // 归一化后的大整数（> 2^53）以精确十进制字符串承载：PK WHERE / INSERT VALUES /
+    // UPDATE SET 都必须发裸数字字面量，否则生成 '9007199254740993' 这样的字符串字面量。
+    // 安全范围内的整数已经收敛成 number，所以只有超出范围的字符串才走这条分支。
+    if (isBigIntString(v)) return v;
+    return v === '' ? "''" : d.quoteString(v);
+  }
   return d.quoteString(JSON.stringify(v));
 }
 
@@ -229,6 +236,11 @@ export interface GeneratedStatement {
   expectAffected: number;
   /** keyed update：actual > expect 才拦（MySQL 同值更新报 0 是正常的）。 */
   allowZero: boolean;
+  /** 定位谓词与表引用（UPDATE/DELETE 有，INSERT 为空）：0 行守卫的同事务
+   *  探针复用——`SELECT 1 FROM table WHERE where` 与提交语句同源生成，
+   *  区分"同值更新 no-op"（行在，放行）与"行已被删/PK 已改"（回滚批次）。 */
+  table: string;
+  whereClause: string;
 }
 
 function qualifiedTable(d: Dialect, schema: string, table: string): string {
@@ -261,6 +273,8 @@ export function buildStatements(
         },
         expectAffected: 1,
         allowZero: false,
+        table: qTable,
+        whereClause: where,
       });
     } else if (change.type === 'insert') {
       const row = change.newRow ?? {};
@@ -278,6 +292,8 @@ export function buildStatements(
         parameterized: { sql: psql, params: pparams },
         expectAffected: 1,
         allowZero: false,
+        table: '',
+        whereClause: '',
       });
     } else {
       // update：多格合并为一条
@@ -289,6 +305,8 @@ export function buildStatements(
         parameterized: { sql: `UPDATE ${qTable} SET ${psets.join(', ')} WHERE ${pkColumns.map((p) => `${d.quoteIdent(p)} = ?`).join(' AND ')}`, params: [...change.cellChanges.map((c) => c.newValue), ...pkColumns.map((p) => change.originalRow[p] ?? null)] },
         expectAffected: 1,
         allowZero: true,
+        table: qTable,
+        whereClause: where,
       });
     }
   }
@@ -304,21 +322,58 @@ export interface CommitOutcome {
   error?: string;
 }
 
+/** 0 行守卫需要的最小语句形状（spec/zero-row-guard.md）。 */
+export interface GuardStatement {
+  allowZero: boolean;
+  expectAffected: number;
+  table: string;
+  whereClause: string;
+}
+
+/**
+ * 影响行数是否不符：delete/insert 期望恰 1；keyed update 仅当 actual > expect
+ * 才拦（MySQL changed-rows 语义让同值更新报 0）。
+ */
+export function rowsMismatch(s: GuardStatement, actual: number): boolean {
+  return s.allowZero ? actual > s.expectAffected : actual !== s.expectAffected;
+}
+
+/**
+ * 是否必须先由同事务探针裁决才能算作已应用（spec/zero-row-guard.md）。
+ * 行数不符本身就是冲突；唯一歧义的是带定位谓词的语句报 0。
+ */
+export function needsRowProbe(s: GuardStatement, actual: number): boolean {
+  if (rowsMismatch(s, actual)) return true;
+  return actual === 0 && s.table !== '' && s.whereClause !== '';
+}
+
+/**
+ * 守卫的总裁决：无需探针直接放行；需要探针时，未越界 + 行还在 + allowZero
+ * 才放行。越界一律冲突——谓词匹配到比预期更多的行说明批次已经打偏。
+ */
+export function probeAllowsCommit(s: GuardStatement, actual: number, present: boolean): boolean {
+  if (!needsRowProbe(s, actual)) return true;
+  return !rowsMismatch(s, actual) && present && s.allowZero;
+}
+
 /**
  * 在单事务内按序执行提交语句并校验影响行数（§2-4）：
- * delete/insert：actual !== 1 → 中止；keyed update：actual > 1 → 中止（0 合法）。
+ * delete/insert：actual !== 1 → 中止；keyed update：actual > 1 → 中止。
+ * 0 行单独探针：UPDATE 的 0 可能是 MySQL changed-rows 语义下的同值更新
+ * （行在 → no-op 放行），也可能是行已被删/PK 已改（行不在 → 回滚）——
+ * 探针 SELECT 1 复用语句自身的定位谓词，跑在同一事务里（读到同一快照）。
  * 任一失败/校验不过 → rollback 后返回失败，队列由调用方保留。
  */
 export async function commitInTransaction(
   connId: string,
   stmts: GeneratedStatement[],
   begin?: (connId: string, iso?: string) => Promise<string>,
-  exec?: (txId: string, req: QueryRequest) => Promise<{ affected_rows: number }>,
+  exec?: (txId: string, req: QueryRequest) => Promise<Pick<QueryResult, 'affected_rows' | 'rows'>>,
   finalize?: (txId: string, commit: boolean) => Promise<void>,
 ): Promise<CommitOutcome> {
   const beginTxn = begin ?? ((cid: string) => api.beginTransaction(cid).then((t) => t.id));
   const execTxn = exec ?? ((txId: string, req: QueryRequest) =>
-    api.executeInTx(txId, req).then((res) => ({ affected_rows: res.affected_rows })));
+    api.executeInTx(txId, req).then((res) => ({ affected_rows: res.affected_rows, rows: res.rows })));
   const finalizeTxn = finalize ?? ((txId: string, commit: boolean) =>
     commit ? api.commitTransaction(txId) : api.rollbackTransaction(txId));
 
@@ -327,10 +382,25 @@ export async function commitInTransaction(
   let applied = 0;
   try {
     for (const s of stmts) {
-      const { affected_rows: actual } = await execTxn(txId, s.parameterized as unknown as QueryRequest);
-      if (s.allowZero ? actual > s.expectAffected : actual !== s.expectAffected) {
-        await finalizeTxn(txId, false);
-        return { ok: false, applied, error: `影响行数与预期不符：预期 ${s.expectAffected}，实际 ${actual}（第 ${applied + 1} 条），已整体回滚` };
+      const { affected_rows: actual, rows } = await execTxn(txId, s.parameterized as unknown as QueryRequest);
+      // 0 行守卫的判定与裁决归内核（spec/zero-row-guard.md）：表/谓词为空
+      // （INSERT）不探针，按行数校验直接判；带谓词的 0 行由同事务探针裁决。
+      if (needsRowProbe(s, actual)) {
+        let present = false;
+        if (actual === 0 && s.table !== '' && s.whereClause !== '') {
+          const probe = await execTxn(txId, {
+            sql: `SELECT 1 FROM ${s.table} WHERE ${s.whereClause}`,
+            params: [],
+          } as unknown as QueryRequest);
+          present = Array.isArray(probe.rows) && probe.rows.length > 0;
+        }
+        if (!probeAllowsCommit(s, actual, present)) {
+          await finalizeTxn(txId, false);
+          const why = rowsMismatch(s, actual)
+            ? `预期 ${s.expectAffected}，实际 ${actual}`
+            : '目标行已不存在（同事务探针）';
+          return { ok: false, applied, error: `影响行数与预期不符：${why}（第 ${applied + 1} 条），已整体回滚` };
+        }
       }
       applied += 1;
     }

@@ -5870,6 +5870,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "dirs",
  "parking_lot",
  "polydb-core",
  "polydb-db-core",
@@ -5897,6 +5898,7 @@ dependencies = [
  "chrono",
  "polydb-protocol",
  "serde",
+ "serde_json",
  "thiserror 2.0.20",
  "uuid",
 ]
@@ -5906,9 +5908,15 @@ name = "polydb-db-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
+ "parking_lot",
  "polydb-core",
  "polydb-protocol",
+ "polydb-rt",
+ "serde",
+ "serde_json",
  "thiserror 2.0.20",
+ "tracing",
 ]
 
 [[package]]
@@ -5917,11 +5925,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures-util",
  "parking_lot",
  "polydb-core",
  "polydb-db-core",
  "polydb-protocol",
  "polydb-rt",
+ "serde_json",
  "thiserror 2.0.20",
  "tiberius",
  "tokio",
@@ -5935,9 +5945,11 @@ dependencies = [
  "async-trait",
  "bigdecimal",
  "chrono",
+ "futures-util",
  "polydb-core",
  "polydb-db-core",
  "polydb-protocol",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.20",
  "tokio",
@@ -5955,7 +5967,9 @@ dependencies = [
  "polydb-db-core",
  "polydb-protocol",
  "polydb-rt",
+ "serde_json",
  "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -5965,9 +5979,11 @@ dependencies = [
  "async-trait",
  "bigdecimal",
  "chrono",
+ "futures-util",
  "polydb-core",
  "polydb-db-core",
  "polydb-protocol",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.20",
  "tokio",
@@ -6002,6 +6018,7 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -6016,6 +6033,14 @@ dependencies = [
  "polydb-storage",
  "polydb-transport",
  "polydb-ui-gui",
+]
+
+[[package]]
+name = "polydb-params"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6051,6 +6076,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "dirs",
  "futures-util",
  "polydb-app-core",
  "polydb-core",
@@ -6064,6 +6090,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6090,10 +6117,12 @@ dependencies = [
  "async-trait",
  "polydb-app-core",
  "polydb-core",
+ "polydb-db-core",
  "polydb-protocol",
  "polydb-rt",
  "polydb-storage",
  "thiserror 2.0.20",
+ "tokio",
  "uuid",
 ]
 
@@ -6112,6 +6141,7 @@ dependencies = [
  "lsp-types",
  "polydb-app-core",
  "polydb-core",
+ "polydb-db-core",
  "polydb-protocol",
  "polydb-rt",
  "polydb-storage",
@@ -7871,6 +7901,7 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -7952,6 +7983,7 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.20",
  "tracing",
+ "uuid",
  "whoami",
 ]
 
@@ -7992,6 +8024,7 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.20",
  "tracing",
+ "uuid",
  "whoami",
 ]
 
@@ -8018,6 +8051,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]

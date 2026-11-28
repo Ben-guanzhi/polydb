@@ -5,6 +5,7 @@ import { KeyCode, KeyMod, Range } from 'monaco-editor';
 import type { QueryResult, ResultColumn } from '../api';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
+import { compareNumeric, isBigIntString } from '../lib/bigintSafe';
 import { asBlobValue, blobIdOfRef } from '../lib/blobValue';
 import * as exporters from '../lib/exporters';
 import * as ws from '../lib/ws';
@@ -26,6 +27,7 @@ import type { ParamItem, ParamType } from '../lib/tabStore';
 import { genId, loadTabState, nextTabTitle, saveTabState, type EditorTab } from '../lib/tabStore';
 import CollapsiblePane from './CollapsiblePane';
 import ContextMenu, { type ContextMenuEntry } from './ContextMenu';
+import { computeVisibleRange, type VisibleRange } from '../lib/gridVirtual';
 import CellPreviewPanel from './CellPreview';
 import TabStrip from './TabStrip';
 import { PlayIcon, StopIcon } from './Icons';
@@ -140,6 +142,9 @@ function sqlLiteral(v: unknown): string {
   if (v === null || v === undefined) return 'NULL';
   if (typeof v === 'number') return String(v);
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+  // 归一化后的大整数（> 2^53）以精确十进制字符串承载：必须发裸数字字面量，
+  // 否则 PK WHERE / SET 会生成 '9007199254740993' 这样的字符串字面量。
+  if (typeof v === 'string' && isBigIntString(v)) return v;
   const s = String(v).replace(/'/g, "''");
   return `'${s}'`;
 }
@@ -343,9 +348,13 @@ function parseCellValue(s: string, col: ResultColumn): unknown {
   const t = (col.type ?? '').toLowerCase();
   if (/boolean|bool\b/i.test(t)) return /^(1|true|yes|on|t|y)$/i.test(s.trim());
   if (/int|smallint|bigint|decimal|numeric|float|double|real|tinyint|mediumint|unsigned/i.test(t)) {
+    // 归一化后的大整数（> 2^53）以精确十进制字符串承载：Number() 会丢精度，
+    // 原样保留字符串，编辑框显示与回写都是精确数字。
+    const trimmed = s.trim();
+    if (isBigIntString(trimmed)) return trimmed;
     const n = Number(s);
     if (!Number.isFinite(n)) throw new Error(`非数值：${s}`);
-    return Number.isInteger(n) ? n : n;
+    return n;
   }
   return s;
 }
@@ -1262,9 +1271,10 @@ export default function QueryWorkspace({ connId, prefillSql, contextLabel, conte
       if (x === null) return 1;
       if (y === null) return -1;
       if (numeric) {
-        const xn = Number(x);
-        const yn = Number(y);
-        if (!Number.isNaN(xn) && !Number.isNaN(yn)) return sortDir === 'asc' ? xn - yn : yn - xn;
+        // BigInt 精确比较：归一化后 >2^53 的大整数是十进制字符串，Number() 会把它们
+        // 压成同一个 double 导致排序错乱。
+        const cmp = compareNumeric(x, y);
+        if (cmp !== null) return sortDir === 'asc' ? cmp : -cmp;
       }
       const sx = String(x);
       const sy = String(y);
@@ -1272,25 +1282,56 @@ export default function QueryWorkspace({ connId, prefillSql, contextLabel, conte
     });
   }, [result, sortCol, sortDir, colFilters, editDrafts]);
 
-  // 增量渲染：服务端最多回 10000 行（spec/behavior.md §5），整表 DOM 会让大结果集
-  // 冻结滚动/编辑。这里只渲染前 renderLimit 行，触底哨兵进入视口即扩窗；
-  // 渲染的仍是真实行，选择/编辑/导出（作用于全量数组）行为不变。
+  // 渲染层（波 100）：只渲染可视区 + 缓冲行，杜绝大批量 DOM 一次性挂载。
+  //
+  // 非 wrap 模式（默认）：行高固定 → 完整虚拟窗口（gridVirtual.computeVisible
+  // Range），滚动只改窗口，DOM 恒为 O(viewport)，topPad/bottomPad 两个 spacer
+  // 撑住 scrollHeight；选择/编辑/导出仍作用于全量数组（origIdx 是身份）。
+  //
+  // wrap 模式：行高随内容变化，窗口算术会错位——降级为增量渲染（300 行起步、
+  // 触底扩窗），DOM 会累积但不撒谎。
   const [renderLimit, setRenderLimit] = useState(GRID_RENDER_WINDOW);
   useEffect(() => {
     setRenderLimit(GRID_RENDER_WINDOW);
   }, [result, sortCol, sortDir, colFilters]);
   const gridSentinelRef = useRef<HTMLTableRowElement>(null);
   useEffect(() => {
-    const el = gridSentinelRef.current;
-    if (!el || renderLimit >= displayRows.length) return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        setRenderLimit((n) => Math.min(n + GRID_RENDER_WINDOW, displayRows.length));
-      }
-    });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [renderLimit, displayRows.length]);
+    if (settings.gridWrap) {
+      const el = gridSentinelRef.current;
+      if (!el || renderLimit >= displayRows.length) return;
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setRenderLimit((n) => Math.min(n + GRID_RENDER_WINDOW, displayRows.length));
+        }
+      });
+      io.observe(el);
+      return () => io.disconnect();
+    }
+  }, [settings.gridWrap, renderLimit, displayRows.length]);
+
+  // The grid's scroller: the window follows its scrollTop.
+  const gridScrollRef = useRef<HTMLDivElement>(null);
+  const [gridWin, setGridWin] = useState<VisibleRange>({ i0: 0, i1: -1, topPad: 0, bottomPad: 0 });
+  const gridHeadRef = useRef<HTMLTableSectionElement>(null);
+  useEffect(() => {
+    if (settings.gridWrap) {
+      setGridWin({ i0: 0, i1: -1, topPad: 0, bottomPad: 0 });
+      return;
+    }
+    const el = gridScrollRef.current;
+    if (!el) return;
+    const update = () => {
+      setGridWin(computeVisibleRange(
+        el.scrollTop,
+        el.clientHeight,
+        gridHeadRef.current?.getBoundingClientRect().height ?? 0,
+        displayRows.length,
+      ));
+    };
+    update();
+    el.addEventListener('scroll', update, { passive: true });
+    return () => el.removeEventListener('scroll', update);
+  }, [settings.gridWrap, displayRows.length, result, sortCol, sortDir, colFilters]);
 
   const flashCell = (row: number, col: number, kind: 'ok' | 'err') => {
     const k = draftKey(row, col);
@@ -3136,7 +3177,7 @@ export default function QueryWorkspace({ connId, prefillSql, contextLabel, conte
             })}
           </div>
         )}
-        <div className="query-result" style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
+        <div ref={gridScrollRef} className="query-result" style={{ flex: 1, overflow: 'auto', minHeight: 0 }}>
           {!result && !error && (
             (() => {
               // 多语句下 active 条目是 cancelled/skipped/pending/running 时给一条明确的空态说明，
@@ -3891,7 +3932,7 @@ export default function QueryWorkspace({ connId, prefillSql, contextLabel, conte
                     </div>
                   )}
                   <table className={`grid${settings.gridWrap ? ' wrap' : ''}`}>
-                  <thead>
+                  <thead ref={gridHeadRef}>
                     <tr>
                       <th style={{ width: 40 }}>#</th>
                       {visibleColumns.map((c, _vj) => {
@@ -3914,7 +3955,10 @@ export default function QueryWorkspace({ connId, prefillSql, contextLabel, conte
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleRows.slice(0, renderLimit).map((entry, i) => {
+                    {(settings.gridWrap
+                      ? visibleRows.slice(0, renderLimit)
+                      : visibleRows.slice(gridWin.i0, gridWin.i1 + 1)
+                    ).map((entry, i) => {
                       const realIdx = entry.origIdx;
                       const selected = selRows.has(realIdx);
                       const fullRow = (result.rows ?? [])[realIdx];
@@ -4007,11 +4051,23 @@ export default function QueryWorkspace({ connId, prefillSql, contextLabel, conte
                         </tr>
                       );
                     })}
-                    {renderLimit < displayRows.length && (
+                    {settings.gridWrap && renderLimit < displayRows.length && (
                       <tr ref={gridSentinelRef}>
                         <td colSpan={visibleColumns.length + 1} style={{ textAlign: 'center', color: 'var(--muted)', fontSize: 11 }}>
                           已加载 {Math.min(renderLimit, displayRows.length)} / {displayRows.length} 行 · 继续滚动以加载更多
                         </td>
+                      </tr>
+                    )}
+                    {/* 虚拟窗口的 scrollHeight 支柱（波 100）：未渲染的行以两段空
+                        spacer 撑住，滚动条长度与全量一致；窗口滑动只换 DOM 内容。 */}
+                    {!settings.gridWrap && gridWin.topPad > 0 && (
+                      <tr aria-hidden style={{ height: gridWin.topPad }}>
+                        <td colSpan={visibleColumns.length + 1} style={{ padding: 0, border: 0 }} />
+                      </tr>
+                    )}
+                    {!settings.gridWrap && gridWin.bottomPad > 0 && (
+                      <tr aria-hidden style={{ height: gridWin.bottomPad }}>
+                        <td colSpan={visibleColumns.length + 1} style={{ padding: 0, border: 0 }} />
                       </tr>
                     )}
                   </tbody>

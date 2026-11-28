@@ -199,6 +199,37 @@ async fn query_flow_with_id_echo() {
     assert_eq!(value["code"], "POLYDB_ERR_QUERY_FAILED");
 }
 
+// 错误码面必须可编程：重复主键映射到 POLYDB_ERR_DUPLICATE_KEY，而不是
+// 一律 QUERY_FAILED（与 Go 侧 bridge.ErrorFromKernel 第 14 波的落地对齐）。
+#[tokio::test]
+async fn query_duplicate_key_classified() {
+    let router = new_test_router();
+    let id = create_sqlite_conn(&router, "dupkey").await;
+    let (status, value, _) = query(
+        &router,
+        &id,
+        json!({"sql": "CREATE TABLE pk1(id INTEGER PRIMARY KEY, name TEXT)"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, value, _) = query(
+        &router,
+        &id,
+        json!({"sql": "INSERT INTO pk1 VALUES(1, 'a')"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, value, _) = query(
+        &router,
+        &id,
+        json!({"sql": "INSERT INTO pk1 VALUES(1, 'b')"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(value["code"], "POLYDB_ERR_DUPLICATE_KEY", "{value}");
+    assert_eq!(value["retryable"], false);
+}
+
 #[tokio::test]
 async fn query_max_rows_truncation() {
     let router = new_test_router();
@@ -819,6 +850,7 @@ fn ws_query(conn_id: uuid::Uuid) -> ClientMessage {
             pagination: None,
             timeout_ms: None,
             max_rows: None,
+            provider_key: None,
         },
     }
 }
@@ -1189,7 +1221,7 @@ async fn cors_grants_authorized_headers() {
 async fn body_over_the_limit_is_rejected() {
     let router = new_test_router();
     let big = Bytes::from_static(&[0u8; MAX_BODY_BYTES + 1]);
-    let (status, _, _) = req_with(
+    let (status, raw, _) = req_with(
         router,
         "POST",
         "/api/connections/x/query",
@@ -1202,6 +1234,39 @@ async fn body_over_the_limit_is_rejected() {
         StatusCode::PAYLOAD_TOO_LARGE,
         "16 MiB + 1 must be 413, not a real query"
     );
+    // 与 Go 侧契约一致：413 必须带 PolyDB 错误包络（code + message），前端
+    // 才能按 code 分支而不是按裸状态码猜。
+    assert_eq!(err_code(&raw), "POLYDB_ERR_PAYLOAD_TOO_LARGE");
+    let v: Value = serde_json::from_slice(&raw).unwrap();
+    assert!(
+        v["message"].as_str().unwrap().contains("too large"),
+        "message = {}",
+        v["message"]
+    );
+}
+
+// 声明 Content-Length 超限却一个字节都不发（axum 的 oneshot 会缓冲请求体，
+// 用 Content-Length 头超限的请求验证"读字节之前就拒绝"路径）。
+#[tokio::test]
+async fn body_over_declared_limit_is_rejected_with_envelope() {
+    let router = new_test_router();
+    let (status, raw, _) = req_with(
+        router,
+        "POST",
+        "/api/connections/x/query",
+        &[
+            ("content-type", "application/json"),
+            ("content-length", "999999999"),
+        ],
+        Bytes::from_static(b"{}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "declared 999999999 must be rejected before reading"
+    );
+    assert_eq!(err_code(&raw), "POLYDB_ERR_PAYLOAD_TOO_LARGE");
 }
 
 #[tokio::test]
@@ -1222,4 +1287,206 @@ async fn body_under_the_limit_reaches_the_handler() {
         "small body must not hit the limit"
     );
     assert_eq!(err_code(&body), "POLYDB_ERR_CONNECTION_NOT_FOUND");
+}
+
+// ─── WS 取消失效/超时忽略/无限行 的回归（对拍 Go 侧 TestWSQuery*，第 15 波）──
+
+// 取消/超时带起的阻塞查询会在后台跑完（best-effort），runtime drop 会等它的
+// 阻塞任务收尾——用比 SLOW_SQL 短一档的规模，保证窗口足够而用例不拖几十秒。
+const MEDIUM_SQL: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 5000000) SELECT MAX(x) FROM c";
+
+fn ws_query_with(
+    query_id: uuid::Uuid,
+    id: &str,
+    sql: &str,
+    timeout_ms: Option<u64>,
+    max_rows: Option<u64>,
+) -> ClientMessage {
+    ClientMessage::Query {
+        query_id,
+        request: QueryRequest {
+            sql: sql.into(),
+            params: vec![],
+            connection_id: Some(id.parse().unwrap()),
+            query_id: None,
+            schema: None,
+            pagination: None,
+            timeout_ms,
+            max_rows,
+            provider_key: None,
+        },
+    }
+}
+
+async fn ws_hello(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    id: &str,
+) {
+    let hello = ClientMessage::Hello {
+        connection_id: id.parse().unwrap(),
+        client_version: Some("0.1.0".into()),
+        auth: None,
+    };
+    ws.send(WsMessage::Binary(ws_encode(&hello).into()))
+        .await
+        .unwrap();
+    assert!(matches!(ws_recv(ws).await, ServerMessage::HelloAck { .. }));
+}
+
+// 取消必须在查询执行中可达：此前 in_flight 的 notify 从未被等待的一方读走。
+#[tokio::test]
+async fn ws_query_cancel_while_running() {
+    let router = new_test_router();
+    let id = create_sqlite_conn(&router, "ws-cancel").await;
+    let url = spawn_ws_server(router).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws_hello(&mut ws, &id).await;
+
+    let query_id = uuid::Uuid::new_v4();
+    let msg = ws_query_with(query_id, &id, MEDIUM_SQL, None, None);
+    ws.send(WsMessage::Binary(ws_encode(&msg).into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ws_recv(&mut ws).await,
+        ServerMessage::QueryStarted { .. }
+    ));
+
+    let cancel = ClientMessage::QueryCancel { query_id };
+    ws.send(WsMessage::Binary(ws_encode(&cancel).into()))
+        .await
+        .unwrap();
+    match ws_recv(&mut ws).await {
+        ServerMessage::QueryCancelled { .. } => {}
+        other => panic!("expected query_cancelled, got {other:?}"),
+    }
+}
+
+// 重复的 query_id 在同一条查询仍在途时必须被拒绝而非覆盖：覆盖会孤儿化第一条
+// 查询的取消通道（永不可取消），且第一条完成时 retire 会误删第二条的注册项，
+// 使其后续 cancel 报 query not found。与 Go 侧 registerQuery 同款拒绝
+// （PST-01，双实现行为一致性）。
+#[tokio::test]
+async fn ws_query_duplicate_id_is_refused_while_in_flight() {
+    let router = new_test_router();
+    let id = create_sqlite_conn(&router, "ws-dup").await;
+    let url = spawn_ws_server(router).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws_hello(&mut ws, &id).await;
+
+    let query_id = uuid::Uuid::new_v4();
+    let msg = ws_query_with(query_id, &id, MEDIUM_SQL, None, None);
+    ws.send(WsMessage::Binary(ws_encode(&msg).into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ws_recv(&mut ws).await,
+        ServerMessage::QueryStarted { .. }
+    ));
+
+    // Same id again: an error frame, not a second QueryStarted.
+    ws.send(WsMessage::Binary(ws_encode(&msg).into()))
+        .await
+        .unwrap();
+    match ws_recv(&mut ws).await {
+        ServerMessage::QueryError {
+            query_id: dup,
+            error,
+        } => {
+            assert_eq!(dup, query_id);
+            assert!(
+                error.message.contains("already in flight"),
+                "error = {}",
+                error.message
+            );
+        }
+        other => panic!("expected query_error for the duplicate id, got {other:?}"),
+    }
+
+    // 清理：取消在途查询，让 best-effort 的后台任务尽快收尾。
+    let cancel = ClientMessage::QueryCancel { query_id };
+    ws.send(WsMessage::Binary(ws_encode(&cancel).into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ws_recv(&mut ws).await,
+        ServerMessage::QueryCancelled { .. }
+    ));
+}
+
+// timeout_ms 与 REST 同义（behavior.md §2.3）：WS 此前完全忽略该字段。
+#[tokio::test]
+async fn ws_query_timeout() {
+    let router = new_test_router();
+    let id = create_sqlite_conn(&router, "ws-timeout").await;
+    let url = spawn_ws_server(router).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws_hello(&mut ws, &id).await;
+
+    let query_id = uuid::Uuid::new_v4();
+    let msg = ws_query_with(query_id, &id, MEDIUM_SQL, Some(300), None);
+    ws.send(WsMessage::Binary(ws_encode(&msg).into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ws_recv(&mut ws).await,
+        ServerMessage::QueryStarted { .. }
+    ));
+    match ws_recv(&mut ws).await {
+        ServerMessage::QueryError { error, .. } => {
+            assert_eq!(error.code, "POLYDB_ERR_TIMEOUT", "got: {error:?}");
+            assert!(error.retryable);
+        }
+        other => panic!("expected query_error(TIMEOUT), got {other:?}"),
+    }
+}
+
+// WS 结果与 REST 同受 §5 限行：此前 WS 直接整包回发原始结果集。
+#[tokio::test]
+async fn ws_query_max_rows() {
+    let router = new_test_router();
+    let id = create_sqlite_conn(&router, "ws-maxrows").await;
+    let (status, value, _) =
+        query(&router, &id, json!({"sql": "CREATE TABLE seq(v INTEGER)"})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let seed = (1..=25)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join("),(");
+    let (status, value, _) = query(
+        &router,
+        &id,
+        json!({"sql": format!("INSERT INTO seq(v) VALUES({seed})")}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let url = spawn_ws_server(router).await;
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    ws_hello(&mut ws, &id).await;
+
+    let query_id = uuid::Uuid::new_v4();
+    let msg = ws_query_with(
+        query_id,
+        &id,
+        "SELECT v FROM seq ORDER BY v",
+        None,
+        Some(10),
+    );
+    ws.send(WsMessage::Binary(ws_encode(&msg).into()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ws_recv(&mut ws).await,
+        ServerMessage::QueryStarted { .. }
+    ));
+    match ws_recv(&mut ws).await {
+        ServerMessage::QueryResult { result, .. } => {
+            assert_eq!(result.rows.len(), 10, "rows = {}", result.rows.len());
+            assert!(result.truncated);
+        }
+        other => panic!("expected query_result, got {other:?}"),
+    }
 }

@@ -18,6 +18,7 @@ use polydb_core::{
     SchemaDiffRequest, SchemaDiffTarget, SchemaInfo, SortDirection, TableInfo, TableRowsRequest,
     UpdateConnectionRequest, Value,
 };
+use polydb_db_core::{RedisValueLimit, RedisValueWindow};
 use polydb_transport::Transport;
 
 use crate::changes::{self, ChangeQueue, Row};
@@ -107,9 +108,18 @@ pub(crate) struct GridData {
     pub columns: Vec<ResultColumn>,
     pub rows: Vec<Vec<Value>>,
     pub elapsed_ms: f64,
+    /// 行稳定键缓存：加载页时按当时主键一次算好（列名→下标先建表），
+    /// 重绘每格调用从「克隆整行快照+列序拼接」降为 O(1) 数组访问。
+    /// 主键在明细刷新后变化时以重载页为准（编辑入口先读最新明细再写变更）。
+    pub row_keys: Vec<Option<String>>,
 }
 
 pub(crate) const PAGE_SIZES: [u32; 3] = [50, 200, 1000];
+
+/// §57.4 #4：Redis 键列表累积上限。SCAN 翻页无限追加会让键列表随
+/// 库规模无界膨胀（渲染侧每帧克隆全列表）；到达上限即停追加、游标
+/// 归零，用户用 pattern 收窄后重新扫描。
+pub(crate) const REDIS_KEY_LIST_CAP: usize = 1000;
 
 pub(crate) struct BrowsePage {
     pub offset: u64,
@@ -717,6 +727,11 @@ pub struct PolyDBApp {
     pub(crate) redis_loading: bool,
     pub(crate) redis_selected: Option<String>,
     pub(crate) redis_value: Option<RedisValue>,
+    /// 有界窗口读取元信息（total / truncated / next_cursor）；`redis_value`
+    /// 是跨窗累积后的完整视图，本字段只记最后一窗用于「加载更多」。
+    pub(crate) redis_value_window: Option<RedisValueWindow>,
+    /// 值续读中（防重复点击「加载更多」）。
+    pub(crate) redis_value_loading: bool,
     /// D4 string 值整值写回子模式（对齐 TUI 的 `e`；其余类型走不了整值替换）。
     pub(crate) redis_val_editing: bool,
     /// 写回缓冲 + 字节光标（单行，与 TUI textinput 同形态）。
@@ -745,6 +760,13 @@ pub struct PolyDBApp {
 
     // ── 心跳 ──
     pub(crate) hb: Option<HbState>,
+    // 心跳退避：连续 ping 失败的次数。达 3 次后不再每 30s ping——对不可达
+    // 主机反复重建 SSH 隧道+连接毫无收益；但不是永久停摆，而是每 10 拍
+    // （约 5 分钟）重试一次，主机恢复后 keepalive 自愈。清零时机：ping
+    // 成功、切换/重连/连接（enter_workspace / connect）。
+    pub(crate) hb_failures: u32,
+    // 退避期间已跳过的拍数：达 10 时放行一次 ping。
+    pub(crate) hb_backoff: u32,
 }
 
 impl PolyDBApp {
@@ -797,6 +819,8 @@ impl PolyDBApp {
             redis_loading: false,
             redis_selected: None,
             redis_value: None,
+            redis_value_window: None,
+            redis_value_loading: false,
             redis_val_editing: false,
             redis_val_buf: String::new(),
             redis_val_cursor: 0,
@@ -814,6 +838,8 @@ impl PolyDBApp {
             cols_cache: HashMap::new(),
             cols_loading: HashSet::new(),
             hb: None,
+            hb_failures: 0,
+            hb_backoff: 0,
         };
         this.refresh(cx);
         this.start_heartbeat(cx);
@@ -972,6 +998,9 @@ impl PolyDBApp {
 
     /// 点选侧栏连接：切活动连接并重置壳层态；重复点击当前连接=重拉 schema 树。
     pub(crate) fn enter_workspace(&mut self, i: usize, cx: &mut Context<Self>) {
+        // 用户切换连接/重连：退避计数清零（无论目标是不是同一个连接——
+        // 重点击当前连接也是重试意图）。
+        self.hb_failures = 0;
         if self.workspace == Some(i) {
             self.load_schema(cx);
             self.beat(cx);
@@ -979,14 +1008,15 @@ impl PolyDBApp {
         }
         self.workspace = Some(i);
         self.active = ActiveView::Workbench;
-        self.tabs.clear();
-        self.result = None;
-        self.preview = None;
-        self.ctx_menu = None;
-        self.explain = None;
-        self.compare = None;
-        self.editing = None;
-        self.multi_log.clear();
+        // 同一套清空口径（clear_shell_state 之外再补 Redis/大字段/心跳的
+        // 残留）：此前手抄的字段清单漏了它们——从连接 A（db5、模式 foo*）
+        // 切到 B，旧键名列表原样可见，点击即对 B 执行 get_value。
+        self.clear_shell_state();
+        self.redis_db = 0;
+        self.redis_pattern = "*".into();
+        self.blob_key = None;
+        self.blob_data = None;
+        self.hb = None;
         self.status = "Enter 执行 · Shift+Enter 换行 · 双击侧栏表开标签".into();
         self.load_schema(cx);
         self.beat(cx);
@@ -1004,7 +1034,13 @@ impl PolyDBApp {
             move |t| Box::pin(async move { t.connect(id) }),
             |this, out, cx| {
                 this.status = match out {
-                    Ok(()) => "已连接（驱动实例已打开）".into(),
+                    Ok(()) => {
+                        // 新连接从头计心跳：退避状态是按连接算的，跨连接
+                        // 带过来会让刚换上的好连接静默不 ping。
+                        this.hb_failures = 0;
+                        this.hb_backoff = 0;
+                        "已连接（驱动实例已打开）".into()
+                    }
                     Err(e) => format!("连接失败: {e}"),
                 };
                 cx.notify();
@@ -1456,9 +1492,23 @@ impl PolyDBApp {
                 match out {
                     Ok(page) => {
                         this.redis_db = page.db.unwrap_or(this.redis_db);
-                        this.redis_scan_cursor = page.cursor;
-                        this.redis_keys.extend(page.keys);
-                        this.status = format!("累计 {} 键", this.redis_keys.len());
+                        // §57.4 #4：键列表有界累积——超限截断并停翻页
+                        // （游标归零让"更多"按钮消失，提示收窄 pattern）。
+                        let truncated = Self::capped_extend(
+                            &mut this.redis_keys,
+                            page.keys,
+                            REDIS_KEY_LIST_CAP,
+                        );
+                        if truncated {
+                            this.redis_scan_cursor = 0;
+                            this.status = format!(
+                                "已达键列表上限 {}，请用 pattern 收窄后重扫",
+                                REDIS_KEY_LIST_CAP
+                            );
+                        } else {
+                            this.redis_scan_cursor = page.cursor;
+                            this.status = format!("累计 {} 键", this.redis_keys.len());
+                        }
                     }
                     Err(e) => this.status = format!("翻页失败: {e}"),
                 }
@@ -1467,19 +1517,48 @@ impl PolyDBApp {
         );
     }
 
-    /// 打开某个键读取值。
+    /// §57.4 #4：Redis 键列表有界累积——超过上限即截断本页并返回
+    /// truncated（调用方应停翻页），键列表因此有界（渲染侧每帧克隆）。
+    fn capped_extend(
+        keys: &mut Vec<RedisKeyInfo>,
+        page_keys: Vec<RedisKeyInfo>,
+        cap: usize,
+    ) -> bool {
+        if page_keys.is_empty() {
+            return false; // 空页 = SCAN 结束，非截断。
+        }
+        let room = cap.saturating_sub(keys.len());
+        if room == 0 {
+            return true;
+        }
+        let page_len = page_keys.len();
+        let take = room.min(page_len);
+        keys.extend(page_keys.into_iter().take(take));
+        take < page_len
+    }
+
+    /// 打开某个键读取值（有界窗口首窗，限额取内核缺省：string 64KB / 集合 1000 项）。
     pub(crate) fn redis_open_key(&mut self, key: String, cx: &mut Context<Self>) {
         let Some(id) = self.sel_id() else { return };
         self.redis_selected = Some(key.clone());
         self.redis_value = None;
+        self.redis_value_window = None;
         self.redis_val_editing = false;
         cx.notify();
         self.io(
             cx,
-            move |t| Box::pin(async move { t.get_value(id, &key).await }),
+            move |t| {
+                Box::pin(async move {
+                    t.get_value_window(id, &key, RedisValueLimit::default(), "")
+                        .await
+                })
+            },
             move |this, out, cx| {
                 match out {
-                    Ok(v) => this.redis_value = Some(v),
+                    Ok(w) => {
+                        this.redis_value = Some(w.value.clone());
+                        this.redis_value_window = Some(w);
+                    }
                     Err(e) => this.status = format!("取值失败: {e}"),
                 }
                 cx.notify();
@@ -1487,10 +1566,107 @@ impl PolyDBApp {
         );
     }
 
+    /// 值页「加载更多」：用上一窗的 `next_cursor` 续读下一窗并累积合并。
+    /// string 无续读游标（next_cursor 恒空），不会进入此路径。
+    pub(crate) fn redis_more_value(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.sel_id() else { return };
+        let Some(key) = self.redis_selected.clone() else {
+            return;
+        };
+        let Some(cursor) = self
+            .redis_value_window
+            .as_ref()
+            .map(|w| w.next_cursor.clone())
+            .filter(|c| !c.is_empty())
+        else {
+            self.status = "已到末尾".into();
+            cx.notify();
+            return;
+        };
+        if self.redis_value_loading {
+            return;
+        }
+        self.redis_value_loading = true;
+        cx.notify();
+        let limit = RedisValueLimit::default();
+        self.io(
+            cx,
+            move |t| Box::pin(async move { t.get_value_window(id, &key, limit, &cursor).await }),
+            move |this, out, cx| {
+                this.redis_value_loading = false;
+                match out {
+                    Ok(w) => {
+                        match this.redis_value.as_mut() {
+                            Some(base) => Self::merge_redis_value(base, w.value.clone()),
+                            None => this.redis_value = Some(w.value.clone()),
+                        }
+                        this.redis_value_window = Some(w);
+                        this.status = format!(
+                            "已加载 {} 项",
+                            this.redis_value.as_ref().map_or(0, redis_value_len)
+                        );
+                    }
+                    Err(e) => this.status = format!("续读失败: {e}"),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// 跨窗累积合并：list/zset 按序追加，set 去重后排序，hash 取并集（旧值优先），
+    /// stream 追加。类型不一致（不应发生）以新值为准。
+    fn merge_redis_value(base: &mut RedisValue, extra: RedisValue) {
+        match extra {
+            RedisValue::List(e) => match base {
+                RedisValue::List(b) => b.extend(e),
+                _ => *base = RedisValue::List(e),
+            },
+            RedisValue::Set(e) => match base {
+                RedisValue::Set(b) => {
+                    for m in e {
+                        if !b.contains(&m) {
+                            b.push(m);
+                        }
+                    }
+                    b.sort();
+                }
+                _ => *base = RedisValue::Set(e),
+            },
+            RedisValue::Zset(e) => match base {
+                RedisValue::Zset(b) => b.extend(e),
+                _ => *base = RedisValue::Zset(e),
+            },
+            RedisValue::Hash(e) => match base {
+                RedisValue::Hash(b) => {
+                    for (k, v) in e {
+                        b.entry(k).or_insert(v);
+                    }
+                }
+                _ => *base = RedisValue::Hash(e),
+            },
+            RedisValue::Stream(e) => match base {
+                RedisValue::Stream(b) => {
+                    if !b.is_empty() && !e.is_empty() {
+                        b.push_str("; ");
+                    }
+                    b.push_str(&e);
+                }
+                _ => *base = RedisValue::Stream(e),
+            },
+            RedisValue::String(s) => *base = RedisValue::String(s),
+        }
+    }
+
     // ─── D4 string 值整值写回（对齐 TUI 的 `e`：仅 string、写后回读、失败留输入）───
 
     fn redis_write_block(&self) -> Option<&'static str> {
-        crate::util::redis_write_block(self.redis_value.as_ref(), self.is_read_only())
+        crate::util::redis_write_block(
+            self.redis_value.as_ref(),
+            self.is_read_only(),
+            self.redis_value_window
+                .as_ref()
+                .is_some_and(|w| w.truncated),
+        )
     }
 
     /// 进入写回子模式，缓冲预填当前值。
@@ -1633,6 +1809,15 @@ impl PolyDBApp {
         let Some(id) = self.sel_id().filter(|_| self.workspace.is_some()) else {
             return;
         };
+        // 退避：连续 3 次失败后不再每 30s ping（死主机的 SSH 隧道重建毫无
+        // 收益），但每 10 拍放行一次——主机恢复后 keepalive 自愈，而不是
+        // 永久静默（NAT/防火墙会掐断无人照看的连接且客户端毫无感知）。
+        if self.hb_failures >= 3 {
+            self.hb_backoff += 1;
+            if !self.hb_backoff.is_multiple_of(10) {
+                return;
+            }
+        }
         self.io(
             cx,
             move |t| {
@@ -1646,6 +1831,12 @@ impl PolyDBApp {
             |this, out, cx| {
                 let (ok, err, ms) = out;
                 this.hb = Some(HbState { ok, ms, err });
+                if ok {
+                    this.hb_failures = 0;
+                    this.hb_backoff = 0;
+                } else {
+                    this.hb_failures += 1;
+                }
                 cx.notify();
             },
         );
@@ -1672,14 +1863,25 @@ impl PolyDBApp {
         self.tables.clear();
         self.expanded.clear();
         self.cols_cache.clear();
+        // 连接表单收集的 DefaultSchema 在这里消费（此前只进 app-core 的 diff
+        // 路径，侧栏树完全无视它）。
+        let default_schema = self
+            .conns
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.default_schema.clone());
         self.io(
             cx,
             move |t| {
                 Box::pin(async move {
                     let schemas = t.list_schemas(id).await.unwrap_or_default();
-                    let schema = schemas
-                        .first()
-                        .map(|s| s.name.clone())
+                    // 连接配置的 default_schema 优先（且必须真实存在）：此前
+                    // 一律取第一个 schema，而 MySQL 的 list_schemas 按名排序
+                    // 让 information_schema 几乎恒排最前——MySQL 连接默认落
+                    // 在系统库上。配置缺失或拼错时才回落 first()。
+                    let schema = default_schema
+                        .filter(|d| schemas.iter().any(|s| &s.name == d))
+                        .or_else(|| schemas.first().map(|s| s.name.clone()))
                         .unwrap_or_else(|| "main".to_string());
                     let tables = t.list_tables(id, &schema).await;
                     (schemas, schema, tables)
@@ -1900,6 +2102,8 @@ impl PolyDBApp {
         self.tabs[idx].loading_detail = true;
         self.tabs[idx].detail_err = None;
         self.tabs[idx].browse.loading = true;
+        // 行键缓存所需的主键列名：detail 结果回填后与页一起落地。
+        let mut detail_pk: Vec<String> = Vec::new();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let detail = io
@@ -1932,6 +2136,11 @@ impl PolyDBApp {
                 tab.browse.loading = false;
                 match detail {
                     Ok(Ok((columns, indexes, fks, ddl))) => {
+                        detail_pk = columns
+                            .iter()
+                            .filter(|c| c.is_primary_key)
+                            .map(|c| c.name.clone())
+                            .collect();
                         tab.detail = Some(TableDetail {
                             columns,
                             indexes,
@@ -1947,6 +2156,7 @@ impl PolyDBApp {
                         tab.browse.has_more = r.has_more;
                         tab.browse.total = r.total_estimate;
                         tab.browse.grid = Some(GridData {
+                            row_keys: Self::compute_row_keys(&r.columns, &r.rows, &detail_pk),
                             columns: r.columns,
                             rows: r.rows,
                             elapsed_ms: r.execution_time_ms,
@@ -1985,6 +2195,8 @@ impl PolyDBApp {
             cx,
             move |t| Box::pin(async move { t.browse_rows(id, &schema, &table, &req).await }),
             move |this, out, cx| {
+                // 行键缓存所需的主键列名：load_page 不拉明细，按现有 detail 快照取。
+                let pk = this.pk_column_names(idx);
                 let Some(tab) = this.tabs.get_mut(idx) else {
                     return;
                 };
@@ -1995,6 +2207,7 @@ impl PolyDBApp {
                         tab.browse.has_more = r.has_more;
                         tab.browse.total = r.total_estimate;
                         tab.browse.grid = Some(GridData {
+                            row_keys: Self::compute_row_keys(&r.columns, &r.rows, &pk),
                             columns: r.columns,
                             rows: r.rows,
                             elapsed_ms: r.execution_time_ms,
@@ -2110,7 +2323,16 @@ impl PolyDBApp {
     }
 
     /// 行稳定键：主键值按序拼接；无主键列则 None（不可编辑）。
+    /// 命中 GridData.row_keys 缓存（O(1)）；缓存缺失（如网格尚未加载）时现算兜底。
     pub(crate) fn browse_row_key(&self, idx: usize, row: usize) -> Option<String> {
+        if let Some(g) = self
+            .tabs
+            .get(idx)
+            .and_then(|t| t.browse.grid.as_ref())
+            .and_then(|g| g.row_keys.get(row))
+        {
+            return g.clone();
+        }
         let pk = self.pk_column_names(idx);
         if pk.is_empty() {
             return None;
@@ -2122,6 +2344,36 @@ impl PolyDBApp {
                 .collect::<Vec<_>>()
                 .join("\u{1}"),
         )
+    }
+
+    /// 页加载时一次性算好行稳定键：列名→列下标先建映射（结果列不含
+    /// 主键列时按 NULL 文本参与拼接，与 row_snapshot+row_get 缺失语义一致）。
+    fn compute_row_keys(
+        columns: &[ResultColumn],
+        rows: &[Vec<Value>],
+        pk: &[String],
+    ) -> Vec<Option<String>> {
+        if pk.is_empty() {
+            return vec![None; rows.len()];
+        }
+        let col_idx: Vec<Option<usize>> = pk
+            .iter()
+            .map(|p| columns.iter().position(|c| c.name == *p))
+            .collect();
+        rows.iter()
+            .map(|vals| {
+                Some(
+                    col_idx
+                        .iter()
+                        .map(|ci| match ci {
+                            Some(i) => vals.get(*i).map(value_to_text).unwrap_or_default(),
+                            None => "NULL".to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\u{1}"),
+                )
+            })
+            .collect()
     }
 
     /// 该表当前是否可内联编辑（非只读 + 有主键 + 有数据）。
@@ -2333,16 +2585,58 @@ impl PolyDBApp {
                             .await
                         {
                             Ok(r) => {
-                                if changes::rows_mismatch(s, r.affected_rows) {
-                                    let _ = t.rollback_transaction(&txn).await;
-                                    return CommitResult {
-                                        ok: false,
-                                        applied,
-                                        error: Some(format!(
-                                            "影响行数与预期不符（第 {} 条），已整体回滚",
-                                            applied + 1
-                                        )),
+                                if changes::needs_row_probe(s, r.affected_rows) {
+                                    // 0 行守卫：UPDATE 的 0 可能是同值更新 no-op
+                                    // （行在，放行），也可能是行已被删/PK 已改——
+                                    // 同事务探针区分（spec/zero-row-guard.md，
+                                    // TableProGo zeroRowVerdict 同课；R2-02）。
+                                    // 探针读本事务快照，与提交语句的定位谓词同源生成。
+                                    let present = if s.table.is_empty() || s.where_clause.is_empty()
+                                    {
+                                        Ok(true)
+                                    } else {
+                                        let probe_sql = format!(
+                                            "SELECT 1 FROM {} WHERE {}",
+                                            s.table, s.where_clause
+                                        );
+                                        t.execute_in_transaction(&txn, &probe_sql, &[])
+                                            .await
+                                            .map(|p| !p.rows.is_empty())
                                     };
+                                    // 裁决归内核（契约里的 probe_allows_commit），
+                                    // 本处只提供探针执行。
+                                    let allowed = match &present {
+                                        Ok(p) => changes::probe_allows_commit(
+                                            s,
+                                            r.affected_rows,
+                                            *p,
+                                        ),
+                                        Err(_) => false,
+                                    };
+                                    if !allowed {
+                                        let _ = t.rollback_transaction(&txn).await;
+                                        let why = match &present {
+                                            Ok(false) => "目标行已不存在",
+                                            Ok(true) => "同值更新但该语句不容许 0 行",
+                                            Err(pe) => return CommitResult {
+                                                ok: false,
+                                                applied,
+                                                error: Some(format!(
+                                                    "第 {} 条 0 行，探针失败: {pe}",
+                                                    applied + 1
+                                                )),
+                                            },
+                                        };
+                                        return CommitResult {
+                                            ok: false,
+                                            applied,
+                                            error: Some(format!(
+                                                "影响行数与预期不符（第 {} 条，{}），已整体回滚",
+                                                applied + 1,
+                                                why
+                                            )),
+                                        };
+                                    }
                                 }
                                 applied += 1;
                             }
@@ -2639,7 +2933,7 @@ impl PolyDBApp {
     /// 概览 rail：单条聚合 SQL 列画像（语义对齐 Web tableProfile，截前 24 列）。
     pub(crate) fn load_profile(&mut self, idx: usize, cx: &mut Context<Self>) {
         let Some(id) = self.sel_id() else { return };
-        let kind = self.kind_str();
+        let Some(kind) = self.sel_kind() else { return };
         let Some(tab) = self.tabs.get(idx) else {
             return;
         };
@@ -2653,12 +2947,12 @@ impl PolyDBApp {
                 data_type: c.data_type.clone(),
             })
             .collect();
-        let expr = format!(
-            "{}.{}",
-            profile::quote_ident(&kind, &tab.schema),
-            profile::quote_ident(&kind, &tab.table)
-        );
-        let plan = profile::build_profile_plan(&kind, &expr, &cols);
+        // 方言引用走 changes::quote_ident 单一实现（与行编辑/导出同一份）：
+        // 画像层自带的一份曾对 Oracle 小写化——把目录上报的大写标识符指向
+        // 另一个不存在的标识符，与 Web 画像路径（原样大小写）漂移。
+        let quote = |s: &str| crate::changes::quote_ident(kind, s);
+        let expr = format!("{}.{}", quote(&tab.schema), quote(&tab.table));
+        let plan = profile::build_profile_plan(&quote, &expr, &cols);
         tab_set(self, idx, |t| t.loading_profile = true);
         cx.notify();
         let sql_for_work = plan.sql.clone();
@@ -2832,6 +3126,10 @@ impl PolyDBApp {
                         r.rows.len(),
                         r.execution_time_ms
                     );
+                } else if last_err.as_ref().is_some_and(|e| e.contains("CANCELLED")) {
+                    // 用户主动取消（POLYDB_ERR_CANCELLED）不是失败：如实报
+                    // 已取消，别让取消自己的查询看起来像出了错。
+                    this.status = "已取消当前查询".into();
                 } else {
                     this.status = format!("查询失败: {}", last_err.unwrap_or_default());
                 }
@@ -2910,7 +3208,20 @@ impl PolyDBApp {
 
     pub(crate) fn request_cancel(&mut self, cx: &mut Context<Self>) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.status = "取消中：当前语句将执行完，剩余跳过".into();
+        // 真正停掉在跑的那条语句：此前只翻标志，单条长查询期间工作台永久
+        // busy。与 Go 侧 CancelRunning 语义一致（sqlite/oracle best-effort，
+        // 语句在阻塞线程跑完，但 GUI 立即解 busy）。
+        //
+        // 取消目标在按下瞬间同步钉死：此前 spawn 异步 cancel_latest，用户
+        // 立刻跑新查询时，新 execute 注册的新句柄会被陈旧取消命中——取消
+        // 打到错误的语句上。同步 take 之后 spawn 里的时序竞争不存在了。
+        let canceled = self.transport.cancel_latest_now();
+        self.status = if canceled {
+            "已取消当前查询"
+        } else {
+            "没有在跑的查询"
+        }
+        .into();
         cx.notify();
     }
 
@@ -3635,9 +3946,22 @@ fn value_to_text(v: &Value) -> String {
             }
         }
         Value::Integer(i) => i.to_string(),
+        Value::U64(u) => u.to_string(),
         Value::Float(f) => format!("{}", f),
         Value::String(s) => s.clone(),
         other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// RedisValue 的项数（string 视为 1 项，用于「已加载 N 项」提示）。
+fn redis_value_len(v: &RedisValue) -> usize {
+    match v {
+        RedisValue::String(_) => 1,
+        RedisValue::List(v) => v.len(),
+        RedisValue::Set(v) => v.len(),
+        RedisValue::Zset(v) => v.len(),
+        RedisValue::Hash(v) => v.len(),
+        RedisValue::Stream(v) => v.len(),
     }
 }
 
@@ -3662,8 +3986,10 @@ pub(crate) struct CommitResult {
 /// 的类型遍历上栈溢出（Windows GNU 工具链实测）。
 #[cfg(test)]
 mod conn_form_options_tests {
-    use super::{conn_visible_fields, ConnField, ConnForm};
-    use polydb_core::{ConnectionId, ConnectionInfo, DatabaseKind};
+    use super::{conn_visible_fields, ConnField, ConnForm, ResultColumn};
+    use polydb_core::{
+        ConnectionId, ConnectionInfo, DatabaseKind, RedisKeyInfo, RedisKeyType, Value,
+    };
     use std::collections::HashMap;
 
     fn pg_form() -> ConnForm {
@@ -3750,5 +4076,99 @@ mod conn_form_options_tests {
         );
         assert_eq!(req.default_schema.as_deref(), Some("public"));
         assert!(req.password.is_none());
+    }
+
+    fn mk_col(name: &str) -> ResultColumn {
+        ResultColumn {
+            name: name.to_string(),
+            table: None,
+            data_type: "text".to_string(),
+            generic_type: None,
+            nullable: None,
+        }
+    }
+
+    #[test]
+    fn row_key_cache_matches_live_compute_semantics() {
+        // 缓存值必须与 browse_row_key 现算语义逐字节一致：
+        // 主键列顺序拼接、缺失列按 NULL、无主键返回 None。
+        let cols = vec![mk_col("id"), mk_col("name"), mk_col("age")];
+        let rows = vec![
+            vec![
+                Value::Integer(1),
+                Value::String("a".into()),
+                Value::Integer(9),
+            ],
+            vec![Value::Integer(2), Value::String("b".into()), Value::Null],
+        ];
+        let pk = vec!["id".to_string(), "age".to_string()];
+        let keys = super::PolyDBApp::compute_row_keys(&cols, &rows, &pk);
+        assert_eq!(keys[0].as_deref(), Some("1\u{1}9"));
+        assert_eq!(keys[1].as_deref(), Some("2\u{1}NULL"));
+
+        // 主键列不在结果集：按 NULL 文本参与拼接（与 row_snapshot 缺失语义一致）。
+        let pk2 = vec!["missing".to_string()];
+        let keys = super::PolyDBApp::compute_row_keys(&cols, &rows, &pk2);
+        assert_eq!(keys[0].as_deref(), Some("NULL"));
+        assert_eq!(keys[1].as_deref(), Some("NULL"));
+
+        // 无主键：整页 None（不可编辑）。
+        let keys = super::PolyDBApp::compute_row_keys(&cols, &rows, &[]);
+        assert!(keys.iter().all(Option::is_none));
+
+        // 空结果页：空缓存（重绘零成本，不产生越界）。
+        let keys = super::PolyDBApp::compute_row_keys(&cols, &[], &pk);
+        assert!(keys.is_empty());
+    }
+
+    fn mk_key(i: usize) -> RedisKeyInfo {
+        RedisKeyInfo {
+            key: format!("k{i}"),
+            key_type: RedisKeyType::String,
+            ttl: None,
+        }
+    }
+
+    #[test]
+    fn redis_key_list_bounded_by_cap() {
+        let cap = super::REDIS_KEY_LIST_CAP;
+        // 未满：全量追加且未截断。
+        let mut keys = Vec::new();
+        assert!(!super::PolyDBApp::capped_extend(
+            &mut keys,
+            (0..10).map(mk_key).collect(),
+            cap
+        ));
+        assert_eq!(keys.len(), 10);
+
+        // 恰好填满：全量追加且未截断。
+        let mut keys = Vec::new();
+        assert!(!super::PolyDBApp::capped_extend(
+            &mut keys,
+            (0..cap).map(mk_key).collect(),
+            cap
+        ));
+        assert_eq!(keys.len(), cap);
+
+        // 超限：截断至 cap 并报告截断。
+        let mut keys = Vec::new();
+        let truncated =
+            super::PolyDBApp::capped_extend(&mut keys, (0..cap + 5).map(mk_key).collect(), cap);
+        assert!(truncated);
+        assert_eq!(keys.len(), cap);
+
+        // 已满再翻页：room=0 → 截断且列表不变。
+        let mut keys: Vec<RedisKeyInfo> = (0..cap).map(mk_key).collect();
+        assert!(super::PolyDBApp::capped_extend(
+            &mut keys,
+            (0..5).map(mk_key).collect(),
+            cap
+        ));
+        assert_eq!(keys.len(), cap);
+
+        // 空页：SCAN 结束信号，非截断。
+        let mut keys = Vec::new();
+        assert!(!super::PolyDBApp::capped_extend(&mut keys, Vec::new(), cap));
+        assert!(keys.is_empty());
     }
 }

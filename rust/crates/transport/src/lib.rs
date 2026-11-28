@@ -1,14 +1,16 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use polydb_app_core::AppCore;
 use polydb_core::{
-    BeginTransactionRequest, ColumnInfo, ConnectionId, ConnectionInfo, ConnectionStatus,
+    BeginTransactionRequest, ColumnInfo, ConnectionId, ConnectionInfo, ConnectionStatus, CoreError,
     CoreResult, CreateConnectionRequest, DdlScript, ForeignKeyInfo, IndexInfo, QueryResult,
     RedisKeyType, RedisReply, RedisScanPage, RedisValue, SchemaDdlRequest, SchemaDiffPlan,
     SchemaDiffRequest, SchemaInfo, TableInfo, TableRowsRequest, TableRowsResult, TransactionInfo,
     UpdateConnectionRequest, Value,
 };
+use polydb_db_core::{RedisValueLimit, RedisValueWindow};
+use tokio::sync::Notify;
 
 #[async_trait]
 pub trait Transport: Send + Sync {
@@ -31,6 +33,23 @@ pub trait Transport: Send + Sync {
         sql: &str,
         params: &[Value],
     ) -> CoreResult<QueryResult>;
+
+    /// Cancel the statement currently in flight (the most recent execute).
+    /// False means nothing was running. sqlite/oracle best-effort: their
+    /// statements run on a blocking thread and continue to completion after
+    /// the cancel - what this guarantees is the UI unblocking and the
+    /// protocol semantic (POLYDB_ERR_CANCELLED), the same contract the
+    /// server-side WS/HTTP cancel has.
+    async fn cancel_latest(&self) -> bool;
+
+    /// Synchronous variant for UI threads: takes the in-flight handle and
+    /// wakes it right now, pinning the target at call time. A spawned async
+    /// cancel could be outrun by a newer execute registering a fresh handle
+    /// and get hit by a stale cancel instead. Local only; remote transports
+    /// keep the async path.
+    fn cancel_latest_now(&self) -> bool {
+        false
+    }
     async fn list_schemas(&self, id: ConnectionId) -> CoreResult<Vec<SchemaInfo>>;
     async fn list_tables(&self, id: ConnectionId, schema: &str) -> CoreResult<Vec<TableInfo>>;
     async fn list_columns(
@@ -90,6 +109,15 @@ pub trait Transport: Send + Sync {
     ) -> CoreResult<RedisScanPage>;
     async fn key_type(&self, id: ConnectionId, key: &str) -> CoreResult<RedisKeyType>;
     async fn get_value(&self, id: ConnectionId, key: &str) -> CoreResult<RedisValue>;
+    /// 有界窗口读取（对齐内核 `BoundedValueReader`）：首窗只取限额内的值，
+    /// 附完整规模与截断标记；`cursor` 非空时续读下一窗。
+    async fn get_value_window(
+        &self,
+        id: ConnectionId,
+        key: &str,
+        limit: RedisValueLimit,
+        cursor: &str,
+    ) -> CoreResult<RedisValueWindow>;
     async fn set_value(&self, id: ConnectionId, key: &str, value: RedisValue) -> CoreResult<()>;
     async fn exec_command(&self, id: ConnectionId, args: &[String]) -> CoreResult<RedisReply>;
 
@@ -113,11 +141,32 @@ pub trait Transport: Send + Sync {
 
 pub struct LocalTransport {
     app: Arc<AppCore>,
+    // The cancel handle of the statement in flight. The GUI serializes
+    // statements (one join.await before the next starts), so "the most recent
+    // registration" is "the one running" - same semantics as the Go side's
+    // CancelRunning.
+    cancel_handle: Arc<Mutex<Option<Arc<Notify>>>>,
 }
 
 impl LocalTransport {
     pub fn new(app: Arc<AppCore>) -> Self {
-        Self { app }
+        Self {
+            app,
+            cancel_handle: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    // fire_cancel takes the in-flight handle and wakes it. Sync on purpose:
+    // the handle swap is a quick critical section with no await inside, and
+    // the GUI needs to pin the cancel target at button-press time.
+    fn fire_cancel(&self) -> bool {
+        let take = self.cancel_handle.lock().unwrap().take();
+        if let Some(notify) = take {
+            notify.notify_one();
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -169,7 +218,44 @@ impl Transport for LocalTransport {
         sql: &str,
         params: &[Value],
     ) -> CoreResult<QueryResult> {
-        self.app.execute(id, sql, params).await
+        let notify = Arc::new(Notify::new());
+        *self.cancel_handle.lock().unwrap() = Some(Arc::clone(&notify));
+        let outcome = tokio::select! {
+            r = self.app.execute(id, sql, params) => Some(r),
+            _ = notify.notified() => None,
+        };
+        *self.cancel_handle.lock().unwrap() = None;
+
+        match outcome {
+            Some(Ok(mut result)) => {
+                // 本地（GUI）路径与 HTTP/WS 同受 §5 限行：驱动 fetch_all 全量物化，
+                // MAX_RESULT_ROWS 只是渲染截断——一条无 LIMIT 的 SELECT 在此处就该
+                // 被截住，而不是等 UI 拿着千万行去渲染。
+                const LOCAL_MAX_ROWS: u64 = 10000;
+                if result.rows.len() as u64 > LOCAL_MAX_ROWS {
+                    let total = result.rows.len() as u64;
+                    result.rows.truncate(LOCAL_MAX_ROWS as usize);
+                    result.truncated = true;
+                    result.total_rows = Some(total);
+                }
+                Ok(result)
+            }
+            Some(Err(e)) => Err(e),
+            None => Err(CoreError::Protocol(Box::new(
+                polydb_protocol::PolyDBError::new(
+                    polydb_protocol::error::codes::CANCELLED,
+                    "query cancelled",
+                ),
+            ))),
+        }
+    }
+
+    async fn cancel_latest(&self) -> bool {
+        self.fire_cancel()
+    }
+
+    fn cancel_latest_now(&self) -> bool {
+        self.fire_cancel()
     }
 
     async fn list_schemas(&self, id: ConnectionId) -> CoreResult<Vec<SchemaInfo>> {
@@ -264,6 +350,16 @@ impl Transport for LocalTransport {
 
     async fn get_value(&self, id: ConnectionId, key: &str) -> CoreResult<RedisValue> {
         self.app.get_value(id, key).await
+    }
+
+    async fn get_value_window(
+        &self,
+        id: ConnectionId,
+        key: &str,
+        limit: RedisValueLimit,
+        cursor: &str,
+    ) -> CoreResult<RedisValueWindow> {
+        self.app.get_value_window(id, key, limit, cursor).await
     }
 
     async fn set_value(&self, id: ConnectionId, key: &str, value: RedisValue) -> CoreResult<()> {

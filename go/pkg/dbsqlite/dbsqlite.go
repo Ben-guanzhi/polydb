@@ -9,39 +9,63 @@ import (
 	"sync"
 	"time"
 
-	dbc "github.com/dbcore/dbcore"
+	dbc "github.com/Ben-guanzhi/dbcore"
+	dbcoresqlite "github.com/Ben-guanzhi/dbcore/sqlite"
 	pdb "github.com/polydb/polydb/pkg/dbcore"
 	"github.com/polydb/polydb/pkg/dbcore/bridge"
 	"github.com/polydb/polydb/pkg/protocol"
 )
 
+// quoteIdent 返回 SQL 标识符引用（"name" 形式），内部的 " 双写为 ""。
+// 与 Rust 侧 driver.rs 的 quote_ident 逐字对齐。此前用 %q 生成的是 Go 字符串
+// 字面量转义（\"），不是 SQL 标识符双写——含 " 的表名会拼出语法错误的
+// PRAGMA table_info("my\"table")，内省错位或报错。
+func quoteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
 type Conn struct {
 	db   *sql.DB
 	path string
 	mu   sync.Mutex
+	// kern is the kernel sqlite driver over the same handle. The dbc-facing
+	// catalog/browse methods delegate to it, so this package carries no
+	// catalog SQL of its own: the hand-rolled versions had drifted from the
+	// kernel — DESC index columns read back as ascending, columns without
+	// their Table identity, multi-key keyset cursors erroring where the
+	// kernel degrades safely. The other four engines delegated on 2026-10-25.
+	kern *dbcoresqlite.SQLiteDriver
 }
 
 func Open(ctx context.Context, path string) (*Conn, error) {
-	db, err := sql.Open("sqlite", path)
+	// The kernel DSN carries the pool-wide pragmas (`_pragma` query
+	// parameters), which modernc runs on EVERY physical connection the pool
+	// opens. Exec-ing pragmas once here only ever touched the first
+	// connection — the pool's secondary connections kept busy_timeout=0 and
+	// concurrent writes failed with SQLITE_BUSY immediately.
+	dsn := dbcoresqlite.DSN(dbcoresqlite.SpecFor(path))
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 	// 内存库是每连接独享的，必须限制单连接，否则跨连接看不到彼此的表。
 	if strings.Contains(path, ":memory:") {
 		db.SetMaxOpenConns(1)
-	}
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("enable WAL: %w", err)
+	} else {
+		// 文件库默认也限池：without SetMaxOpenConns, database/sql opens an
+		// unbounded number of connections, and SQLite's file lock can
+		// serialize or fail under contention.
+		db.SetMaxOpenConns(10)
+		db.SetMaxIdleConns(5)
 	}
 	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys=ON"); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("enable foreign keys: %w", err)
 	}
-	return &Conn{db: db, path: path}, nil
+	return &Conn{db: db, path: path, kern: dbcoresqlite.NewFromDB(db)}, nil
 }
 
-// ─── dbcore-native implementation (shared github.com/dbcore/dbcore contract) ───
+// ─── dbcore-native implementation (shared github.com/Ben-guanzhi/dbcore contract) ───
 // Conn implements dbc.SQLTxDriver directly; the protocol-native surface is served by
 // ProtocolDriver (see dbsqlite_protocol.go) for polydb's legacy consumers.
 
@@ -50,6 +74,12 @@ func (c *Conn) Ping(ctx context.Context) error { return c.db.PingContext(ctx) }
 func (c *Conn) Close() error                   { return c.db.Close() }
 func (c *Conn) AsSQL() (dbc.SQLDriver, bool)   { return c, true }
 func (c *Conn) AsKV() (dbc.KVDriver, bool)     { return nil, false }
+
+// KernelDriver 把自己作为内核驱动递出（Conn 原生满足 dbc.SQLTxDriver，
+// 内核的能力断言——ProcessLister/ServerVariables/UserAdmin——由此可达）。
+func (c *Conn) KernelDriver() (any, bool) {
+	return c, true
+}
 
 func (c *Conn) Execute(ctx context.Context, sql string, args ...dbc.Value) (*dbc.QueryResult, error) {
 	in := make([]protocol.Value, len(args))
@@ -93,175 +123,32 @@ func (c *Conn) ListSchemas(ctx context.Context) ([]dbc.SchemaInfo, error) {
 }
 
 func (c *Conn) ListTables(ctx context.Context, schema string) ([]dbc.TableInfo, error) {
-	infos, err := c.listTablesP(ctx, schema)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]dbc.TableInfo, len(infos))
-	for i, t := range infos {
-		typ := "table"
-		if t.Type == protocol.TableTypeView {
-			typ = "view"
-		}
-		out[i] = dbc.TableInfo{Schema: t.Schema, Name: t.Name, Type: typ}
-	}
-	return out, nil
+	return c.kern.ListTables(ctx, schema)
 }
 
 func (c *Conn) ListColumns(ctx context.Context, schema, table string) ([]dbc.ColumnInfo, error) {
-	infos, err := c.listColumnsP(ctx, schema, table)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]dbc.ColumnInfo, len(infos))
-	for i, col := range infos {
-		var def *string
-		if col.DefaultValue != nil {
-			s := *col.DefaultValue
-			def = &s
-		}
-		// Table is part of the kernel's column identity (P3-9): a JOIN
-		// projecting two `id`s stays distinguishable end to end.
-		out[i] = dbc.ColumnInfo{Name: col.Name, Table: table, Type: col.DataType, Nullable: col.Nullable, Default: def}
-	}
-	return out, nil
+	return c.kern.ListColumns(ctx, schema, table)
 }
 
 func (c *Conn) ListIndexes(ctx context.Context, schema, table string) ([]dbc.IndexInfo, error) {
-	infos, err := c.listIndexesP(ctx, schema, table)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]dbc.IndexInfo, len(infos))
-	for i, idx := range infos {
-		cols := make([]string, len(idx.Columns))
-		parts := make([]dbc.IndexPart, len(idx.Columns))
-		for j, col := range idx.Columns {
-			cols[j] = col.Name
-			parts[j] = dbc.IndexPart{Column: col.Name, Desc: col.Order == protocol.SortOrderDesc}
-		}
-		// Kind follows the kernel's consumer contract ("unique"/"index"/
-		// "primary"): consumers switch on it, so an empty kind is not an
-		// option. SQLite has only B-tree indexes, and the kernel documents
-		// that engines without a method concept report "btree".
-		kind := dbc.IndexKindIndex
-		if idx.Primary {
-			kind = dbc.IndexKindPrimary
-		} else if idx.Unique {
-			kind = dbc.IndexKindUnique
-		}
-		out[i] = dbc.IndexInfo{Name: idx.Name, Kind: kind, Unique: idx.Unique, Primary: idx.Primary, Method: "btree", Columns: cols, Parts: parts}
-	}
-	return out, nil
+	return c.kern.ListIndexes(ctx, schema, table)
 }
 
 func (c *Conn) ListForeignKeys(ctx context.Context, schema, table string) ([]dbc.ForeignKeyInfo, error) {
-	infos, err := c.listForeignKeysP(ctx, schema, table)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]dbc.ForeignKeyInfo, len(infos))
-	for i, fk := range infos {
-		out[i] = dbc.ForeignKeyInfo{
-			Name: fmt.Sprintf("fk_%s_%d", table, i+1),
-			// SQLite keeps no constraint names; the kernel contract only
-			// requires a non-empty, stable one (the kernel's own driver
-			// synthesizes fk_<id>). Synthesized here — in the dbcore view,
-			// not on the protocol wire — so polydb's content-pairing diff
-			// and the Rust line are untouched.
-			Columns:    fk.Columns,
-			RefSchema:  fk.ReferencedSchema,
-			RefTable:   fk.ReferencedTable,
-			RefColumns: fk.ReferencedColumns,
-			// polydb's enum spells actions lowercase ("cascade"); the kernel's
-			// contract (and every other adapter) compares the standard
-			// uppercase spellings via NormalizeFKAction.
-			OnDelete: dbc.NormalizeFKAction(string(fk.OnDelete)),
-			OnUpdate: dbc.NormalizeFKAction(string(fk.OnUpdate)),
-		}
-	}
-	return out, nil
+	return c.kern.ListForeignKeys(ctx, schema, table)
 }
 
 func (c *Conn) CreateTableSQL(ctx context.Context, schema, table string) (string, error) {
-	return c.createTableSQLP(ctx, schema, table)
+	return c.kern.CreateTableSQL(ctx, schema, table)
 }
 
-// BrowseRows translates dbcore's Page/PageSize/Sort/Filter request into polydb's
-// Offset/Limit/OrderBy/Conditions form and delegates to the existing implementation.
 func (c *Conn) BrowseRows(ctx context.Context, schema, table string, req *dbc.TableRowsRequest) (*dbc.TableRowsResult, error) {
-	preq := &protocol.TableRowsRequest{
-		Limit: uint32(req.PageSize),
-	}
-	for _, s := range req.Sort {
-		dir := protocol.SortAsc
-		if s.Desc {
-			dir = protocol.SortDesc
-		}
-		preq.OrderBy = append(preq.OrderBy, protocol.OrderClause{Column: s.Column, Dir: dir})
-	}
-	for _, f := range req.Filter {
-		preq.Conditions = append(preq.Conditions, protocol.FilterCondition{
-			Column: f.Column,
-			Op:     mapFilterOp(f.Op),
-			Value:  bridge.ValueFromDB(f.Value),
-		})
-	}
-	if len(req.After) > 0 {
-		// Keyset seek: resume strictly after the cursor row in the sort order.
-		// The seek condition is appended AFTER the filters so its argument
-		// position follows them (the kernel contract pins this — reusing a
-		// filter's placeholder made PostgreSQL reject whole pages). polydb's
-		// browse has no row-value comparison, so a composite cursor has no
-		// faithful rendering here: say so instead of silently mis-seeking.
-		if len(req.After) != 1 || len(req.Sort) != 1 {
-			return nil, fmt.Errorf("dbsqlite: keyset seek needs exactly one sort key and one cursor value (got %d sort / %d cursor)", len(req.Sort), len(req.After))
-		}
-		op := protocol.FilterOpGt
-		if req.Sort[0].Desc {
-			op = protocol.FilterOpLt
-		}
-		preq.Conditions = append(preq.Conditions, protocol.FilterCondition{
-			Column: req.Sort[0].Column,
-			Op:     op,
-			Value:  bridge.ValueFromDB(req.After[0]),
-		})
-	} else {
-		preq.Offset = uint64(pageOffset(req.Page, req.PageSize))
-	}
-	res, err := c.browseRowsP(ctx, schema, table, preq)
-	if err != nil {
-		return nil, err
-	}
-	// polydb's RowsResultToBrowsePage leaves TotalEstimate nil; backfill it via a
-	// companion COUNT(*) that respects the same filters but no pagination.
-	countReq := &protocol.TableRowsRequest{Conditions: preq.Conditions}
-	total, cerr := c.browseRowsCountP(ctx, schema, table, countReq)
-	if cerr != nil {
-		total = 0
-	}
-	out := browseResultToDBCore(res, total)
-	// Total says the filtered set's size only when the count actually read:
-	// a failed count must be distinguishable from an empty table (P3-9).
-	out.TotalFound = cerr == nil
-	return out, nil
+	return c.kern.BrowseRows(ctx, schema, table, req)
 }
 
 func (c *Conn) BrowseRowsCount(ctx context.Context, schema, table string, req *dbc.TableRowsRequest) (uint64, error) {
-	// A count is the size of the filtered set; pagination must NOT be applied as a
-	// LIMIT, or the result under-counts. Only filters carry over.
-	preq := &protocol.TableRowsRequest{}
-	for _, f := range req.Filter {
-		preq.Conditions = append(preq.Conditions, protocol.FilterCondition{
-			Column: f.Column,
-			Op:     mapFilterOp(f.Op),
-			Value:  bridge.ValueFromDB(f.Value),
-		})
-	}
-	return c.browseRowsCountP(ctx, schema, table, preq)
+	return c.kern.BrowseRowsCount(ctx, schema, table, req)
 }
-
-// ─── protocol-native helpers (legacy polydb API; consumed via ProtocolDriver) ───
 
 func (c *Conn) execP(ctx context.Context, sql string, args ...protocol.Value) (*protocol.QueryResult, error) {
 	c.mu.Lock()
@@ -278,20 +165,20 @@ func (c *Conn) execInP(exec pdb.SQLTx, ctx context.Context, sql string, args ...
 
 func (c *Conn) executeIn(ctx context.Context, exec pdb.SQLTx, sql string, args []protocol.Value) (*protocol.QueryResult, error) {
 	start := timeNowMs()
-	stmtType := pdb.DetectStatementType(sql)
+	stmtType := pdb.DetectStatementType(sql, protocol.DatabaseKindSQLite)
 	driverArgs := pdb.ValueArgs(args)
 
 	// SELECT / 返回行集的语句走 Query；否则走 Exec。
 	if shouldQuery(stmtType, sql) {
 		rows, err := exec.QueryContext(ctx, sql, driverArgs...)
 		if err != nil {
-			return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+			return nil, bridge.ErrorFromKernel(err)
 		}
 		defer rows.Close()
 
 		colTypes, err := rows.ColumnTypes()
 		if err != nil {
-			return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: "column types: " + err.Error()}
+			return nil, bridge.ErrorFromKernel(fmt.Errorf("column types: %w", err))
 		}
 		columns := make([]protocol.ResultColumn, len(colTypes))
 		for i, ct := range colTypes {
@@ -300,13 +187,18 @@ func (c *Conn) executeIn(ctx context.Context, exec pdb.SQLTx, sql string, args [
 		}
 
 		var resultRows [][]protocol.Value
+		truncated := false
 		for rows.Next() {
+			if len(resultRows) >= pdb.DriverMaxRows {
+				truncated = true
+				break
+			}
 			raw := make([]any, len(colTypes))
 			for i := range raw {
 				raw[i] = new(any)
 			}
 			if err := rows.Scan(raw...); err != nil {
-				return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: "scan: " + err.Error()}
+				return nil, bridge.ErrorFromKernel(fmt.Errorf("scan: %w", err))
 			}
 			rowVals := make([]protocol.Value, len(raw))
 			for i, r := range raw {
@@ -315,7 +207,7 @@ func (c *Conn) executeIn(ctx context.Context, exec pdb.SQLTx, sql string, args [
 			resultRows = append(resultRows, rowVals)
 		}
 		if err := rows.Err(); err != nil {
-			return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+			return nil, bridge.ErrorFromKernel(err)
 		}
 		return &protocol.QueryResult{
 			Columns:         columns,
@@ -323,12 +215,14 @@ func (c *Conn) executeIn(ctx context.Context, exec pdb.SQLTx, sql string, args [
 			AffectedRows:    0,
 			ExecutionTimeMs: timeNowMs() - start,
 			StatementType:   stmtType,
+			Truncated:       truncated,
+			HasMore:         truncated,
 		}, nil
 	}
 
 	res, err := exec.ExecContext(ctx, sql, driverArgs...)
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	affected, _ := res.RowsAffected()
 	return &protocol.QueryResult{
@@ -344,7 +238,7 @@ func (c *Conn) beginP(ctx context.Context, _ pdb.TxMode) (*sql.Tx, error) {
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelDefault})
 	c.mu.Unlock()
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	return tx, nil
 }
@@ -357,7 +251,7 @@ func (c *Conn) listTablesP(ctx context.Context, schema string) ([]protocol.Table
 	rows, err := c.db.QueryContext(ctx,
 		"SELECT name, type FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	defer rows.Close()
 	out := make([]protocol.TableInfo, 0)
@@ -376,9 +270,9 @@ func (c *Conn) listTablesP(ctx context.Context, schema string) ([]protocol.Table
 }
 
 func (c *Conn) listColumnsP(ctx context.Context, schema, table string) ([]protocol.ColumnInfo, error) {
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%q)", table))
+	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", quoteIdent(table)))
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	defer rows.Close()
 	out := make([]protocol.ColumnInfo, 0)
@@ -408,9 +302,9 @@ func (c *Conn) listColumnsP(ctx context.Context, schema, table string) ([]protoc
 }
 
 func (c *Conn) listIndexesP(ctx context.Context, schema, table string) ([]protocol.IndexInfo, error) {
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA index_list(%q)", table))
+	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA index_list(%s)", quoteIdent(table)))
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	type idxMeta struct {
 		name   string
@@ -454,9 +348,9 @@ func (c *Conn) listIndexesP(ctx context.Context, schema, table string) ([]protoc
 }
 
 func (c *Conn) indexColumns(ctx context.Context, index string) ([]protocol.IndexColumn, error) {
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA index_info(%q)", index))
+	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA index_info(%s)", quoteIdent(index)))
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	defer rows.Close()
 	out := make([]protocol.IndexColumn, 0)
@@ -490,9 +384,9 @@ func fkAction(raw string) protocol.ForeignKeyAction {
 }
 
 func (c *Conn) listForeignKeysP(ctx context.Context, schema, table string) ([]protocol.ForeignKeyInfo, error) {
-	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA foreign_key_list(%q)", table))
+	rows, err := c.db.QueryContext(ctx, fmt.Sprintf("PRAGMA foreign_key_list(%s)", quoteIdent(table)))
 	if err != nil {
-		return nil, &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return nil, bridge.ErrorFromKernel(err)
 	}
 	defer rows.Close()
 
@@ -562,7 +456,7 @@ func (c *Conn) createTableSQLP(ctx context.Context, schema, table string) (strin
 		return "", &protocol.PolyDBError{Code: protocol.ErrTableNotFound, Message: "table not found: " + table}
 	}
 	if err != nil {
-		return "", &protocol.PolyDBError{Code: protocol.ErrQueryFailed, Message: err.Error()}
+		return "", bridge.ErrorFromKernel(err)
 	}
 	return ddl, nil
 }

@@ -10,12 +10,39 @@ use polydb_core::{
 use polydb_storage::{FileKeyring, Storage};
 use polydb_transport::{LocalTransport, Transport};
 
-fn setup() -> Arc<AppCore> {
+/// 全局 blob sink 是进程级单例（db-core `blobsink`），而每个用例的
+/// `AppCore::with_keyring` 都会 `set_blob_sink`：并行跑时 A 的查询可能把大字段
+/// 写进 B 的 BlobStore，随后 A 的 `get_blob` 查不到（BlobNotFound）。
+/// 整组用例串行进出，与 `db-core/blobsink.rs` 单测的 `LOCK` 同一范式。
+/// （wave 48 引入引用计数 + `AppCore::drop` 调 `clear_blob_sink`：销毁后不再
+/// 悬垂，但并发存活期间仍共享全局——confinement 深层修复需驱动注入点改造。）
+static SINK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `setup()` 的返回值：解引用到 `Arc<AppCore>`，同时持有串行锁直到用例结束。
+struct TestApp {
+    app: Arc<AppCore>,
+    /// 仅用于在 Drop 时释放锁；字段本身不读。
+    #[allow(dead_code)]
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for TestApp {
+    type Target = Arc<AppCore>;
+    fn deref(&self) -> &Arc<AppCore> {
+        &self.app
+    }
+}
+
+fn setup() -> TestApp {
+    let _guard = SINK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("polydb-transport-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let storage = Storage::open(dir.join("test.db").to_str().unwrap()).unwrap();
     let kr = FileKeyring::open(&dir.to_string_lossy(), "").unwrap();
-    Arc::new(AppCore::with_keyring(storage, Arc::new(kr)))
+    TestApp {
+        app: Arc::new(AppCore::with_keyring(storage, Arc::new(kr))),
+        _guard,
+    }
 }
 
 fn sqlite_req(name: &str) -> CreateConnectionRequest {
@@ -259,5 +286,81 @@ fn schema_diff_and_ddl_delegate() {
         assert_eq!(head.phase, 0);
         assert_eq!(tail.phase, 255);
         assert!(!script.rollback.is_empty(), "回滚脚本随正向一起给出");
+    });
+}
+
+// 取消通道：慢查询在跑时 cancel_latest 停掉它。sqlite 的语句走 spawn_blocking
+// （best-effort——语句本身继续在阻塞线程跑完，但执行立即以 POLYDB_ERR_CANCELLED
+// 返回、注册表清空、后续 cancel_latest 如实报空），与 Go 侧 CancelRunning 语义一致。
+#[test]
+fn cancel_latest_stops_running_statement() {
+    let app = setup();
+    let t = Arc::new(LocalTransport::new(Arc::clone(&app)));
+    let info = t.create_connection(&sqlite_req("cancel")).unwrap();
+    let id: ConnectionId = info.id;
+
+    polydb_rt::block_on(async {
+        t.execute(id, "CREATE TABLE t(x INTEGER)", &[])
+            .await
+            .unwrap();
+
+        // 足够久（注册与取消的窗口）、足够短（runtime 收尾等阻塞线程的时长）。
+        const MEDIUM_CTE: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000000) SELECT count(*) FROM n";
+        let t2 = Arc::clone(&t);
+        let task = tokio::spawn(async move { t2.execute(id, MEDIUM_CTE, &[]).await });
+
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            t.cancel_latest().await,
+            "cancel_latest must find the statement in flight"
+        );
+        assert!(
+            !t.cancel_latest().await,
+            "the registry must be empty after a cancel"
+        );
+
+        let err = task.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("CANCELLED"), "unexpected: {err}");
+
+        // 没有在跑的语句时如实报空。
+        assert!(!t.cancel_latest().await);
+    });
+}
+
+// 同步取消入口（GUI 用）：语义与异步 cancel_latest 一致——在飞语句被停、
+// 注册表清空、无语句时报空。GUI 在按下取消按钮的瞬间同步 take 句柄：此前
+// spawn 异步取消，用户立刻跑新查询时，新 execute 注册的新句柄会被陈旧取消
+// 命中——取消打到错误的语句上（wave-27 修复）。
+#[test]
+fn cancel_latest_now_pins_the_target() {
+    let app = setup();
+    let t = Arc::new(LocalTransport::new(Arc::clone(&app)));
+    let info = t.create_connection(&sqlite_req("cancel_now")).unwrap();
+    let id: ConnectionId = info.id;
+
+    polydb_rt::block_on(async {
+        t.execute(id, "CREATE TABLE t2(x INTEGER)", &[])
+            .await
+            .unwrap();
+
+        const MEDIUM_CTE: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 5000000) SELECT count(*) FROM n";
+        let t2 = Arc::clone(&t);
+        let task = tokio::spawn(async move { t2.execute(id, MEDIUM_CTE, &[]).await });
+
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            t.cancel_latest_now(),
+            "cancel_latest_now must find the statement in flight"
+        );
+        assert!(
+            !t.cancel_latest_now(),
+            "the registry must be empty after a cancel"
+        );
+
+        let err = task.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("CANCELLED"), "unexpected: {err}");
+
+        // 空注册表如实报空（GUI 无语句可取消时的状态文案依赖它）。
+        assert!(!t.cancel_latest_now());
     });
 }
