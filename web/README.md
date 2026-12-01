@@ -38,3 +38,8 @@ npm run build   # tsc + vite build
 
 按 §2.3 拆分计划，`polydb/web/` 后续独立为 Web 产品仓，`polydb/go/` 服务层并入 db-dev。
 拆分时需同步更新 `polydb/Makefile` 的 web 构建入口与 `go.work` 引用。
+
+2026-12-01 更新：本轮先做**逻辑拆仓**——所有权（`polydb-web`）、依赖方向
+（只经 `spec/` 生成产物）、独立构建入口均已在本目录与 `polydb/SPLIT-BOUNDARY.md` 固化。
+物理拆仓的阻塞条件（目标仓不存在、genprotocol 四门禁跨仓失效、不可逆）与迁移清单
+见 `polydb/SPLIT-BOUNDARY.md` §四/§五。
