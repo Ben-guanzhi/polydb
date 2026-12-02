@@ -1,7 +1,48 @@
-# polydb/spec shim 迁移条件（2026-12-01 核查）
+# polydb/spec shim 迁移条件（2026-12-01 核查 / 2026-12-02 复核）
 
 > 对应 `workspace-redesign-and-ai-prompts.md` §3.3：「`polydb/spec` 保留为 shim，两个发布周期后删除」。
-> 本轮结论：**不删**。内容面已就绪，治理面与工程面均未就绪；强删会打红 4 类门禁。
+> **2026-12-02 复核结论：工程面前置已全部完成，但发现一个独立于 shim 的基线漂移
+> （运维四件套 TS 类型未入 spec），必须先补契约才能安全删除；本轮不删。**
+
+## 0. 2026-12-02 复核更新（覆盖下文早期结论）
+
+下文 §二写于 2026-12-01，其中「4 类红灯」多数已消解。当前实际状态：
+
+| 前置条件（§三 7 步） | 2026-12-02 状态 | 证据 |
+|---|---|---|
+| 1 补发布周期 tag | ✅ 已完成：`polydb` 有 `v0.1.0`/`v0.2.0`，`workspace-spec` 有 `v0.1.0`/`v0.2.0`，均覆盖 shim 存续期 | `git tag -l` |
+| 2 解耦 genprotocol 路径 | ✅ 已完成：`productRoot` 支持无本地 spec（回退到含 `tools/genprotocol` 的仓根），`specRoot` 支持 `POLYDB_SPEC_ROOT`；提交 `58784eb`/`b6c572c` | `tools/genprotocol/main.go` |
+| 3 迁移 3 处向量读取 | ✅ 已完成：Go/Rust/TS 改为优先本地 spec、缺失时用 `POLYDB_SPEC_ROOT` 指向 `workspace-spec/migrated` | 3 处测试文件 |
+| 4 改造门禁 | ✅ 已完成：`check-spec-sync.mjs` 改 MANIFEST 自校验，`spec-gates.yml` 移除 polydb checkout | workspace-spec |
+| 5 同步文档 | ✅ 大部分完成：`README.md` 已改聚合说明、`SPLIT-BOUNDARY.md` 已更新；shim README 已有指针 | 各文档 |
+| 6 全绿后删目录 | ❌ **未执行**：无-spec 演练发现 `ts --check` 基线漂移（见下） | 演练结果 |
+| 7 gen/ts 模型收敛 | ❌ 更大工程，未在 shim 删除范围 | 语义面 |
+
+### 剩余的确定性阻塞：`ts --check` 基线漂移（与 shim 无关但必须先修）
+
+- 现象：`go run . ts --check` 报 `web/src/api/index.ts is stale`。
+- 根因：`web/src/api/index.ts` 含 5 个**手写**类型（`ServerProcess`/`ServerVariable`/
+  `ServerUser`/`UserOpsRequest`/`GenDataRequest`，运维四件套），被 `OpsPanel.tsx`/`lib/api.ts`
+  实际使用；但 `spec/schemas/` 无 `ops.json`、生成器 `schemaFiles` 列表也未含它。
+- 该漂移在**有本地 spec 的主仓**同样复现，不是删 shim 引入的；但删 shim 后 CI 的四门禁
+  仍会红，故必须在删除前修复。
+- **修复路径（契约先行，不可跳过）**：
+  1. 在 `polydb/spec/schemas/ops.json` 补这 5 类定义（各字段从 `OpsPanel.tsx` 用法反推，
+     与 Go/Rust 的 ops DTO 对齐）；
+  2. `tools/genprotocol/specload.go:12` 的 `schemaFiles` 列表加 `ops.json`；
+  3. 同步 `workspace-spec/migrated/schemas/ops.json` 并重算 `MANIFEST.json`；
+  4. 重新生成 `web/src/api/index.ts`，确认 5 类仍在且 `ts --check` 绿；
+  5. 重跑无-spec 演练（check/ops/docs/ts --check 四门禁全绿 + 三语言向量测试），
+     再执行步骤 6 的 `rm -rf spec/`（唯一不可逆点）。
+- 无-spec 演练其余结果：`check` ✅（69 spec types）、`ops --check` ✅（9 ops）、`docs` ✅；
+  仅 `ts --check` 因上述漂移红。**一旦补齐 ops.json，删除 shim 的工程前置即全部满足。**
+
+### 本轮改动（未删 shim）
+
+- 提交 `58784eb`/`b6c572c`：修复 `productRoot` 无本地 spec 时的定位（先补发布 tag 时钟）。
+- 未删除任何契约文件、未改 MANIFEST；演练 worktree 已清理，主仓工作区干净。
+
+---
 
 ## 一、当前状态
 
