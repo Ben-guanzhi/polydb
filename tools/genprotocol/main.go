@@ -56,7 +56,10 @@ func main() {
 }
 
 // productRoot 定位 polydb 产品仓根（含 spec/rust/go/web 产物目录）。
-// 从当前目录向上查找含 spec/schemas/common.json 的目录。
+//
+// 从当前目录向上查找含 spec/schemas/common.json 的目录；若找不到本地 spec
+// （如 polydb-server 拆仓后的独立仓，没有 spec/），回退到当前目录本身——
+// 拆仓仓仍有 rust/、go/、tools/ 等目录，仍可定位门禁需要的产物路径。
 func productRoot() string {
 	dir, _ := os.Getwd()
 	for {
@@ -65,10 +68,12 @@ func productRoot() string {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return ""
+			break
 		}
 		dir = parent
 	}
+	// 无本地 spec（独立产品仓）：用当前目录作为产品根，tools 仍可定位。
+	return dir
 }
 
 // specRoot 定位契约根目录（含 schemas/common.json），用于四门禁加载契约。
