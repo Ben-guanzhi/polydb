@@ -5,13 +5,16 @@
 
 **poly**（多）+ **db**（数据库）——多库、多前端、多语言的数据库客户端。
 
-polydb 是一个前端与数据库后端严格解耦的通用数据库客户端：
-同一套契约（`spec/`）驱动 Rust 与 Go 双后端，Web / TUI / GUI 三类前端共用。
+polydb 是原单仓多产品线体系的聚合根：核心是 Rust 与 Go 双后端 + 共享契约，
+Web / TUI / GUI 前端共用同一套契约；自 2026-12-02 起已按 `workspace-redesign §2.3`
+逻辑拆分为三条独立产品线（见 [../REDESIGN-GAP-ANALYSIS-2026-12-01.md](../REDESIGN-GAP-ANALYSIS-2026-12-01.md) §0d）：
 
-- **前端**：Web（React + Monaco，主力）、TUI（bubbletea，支持 `-server` 连远程服务端）、GUI（GPUI 最小可用：连接列表/查询/结果）
-- **数据库**：SQLite、PostgreSQL、MySQL、SQL Server、Oracle、Redis
-- **语言**：Rust（桌面 / 本地开发）+ Go（服务端 / TUI / CLI）
-- **契约**：`spec/openapi.yaml`（REST 控制面）、`spec/asyncapi.yaml`（WebSocket 查询流）、`spec/schemas/*.json`（JSON Schema）、`spec/arrow/`（结果集，预留）
+- `polydb-web`（`@polydb/web`，React/Vite + TS + Monaco）：Web 产品线，独立仓，由本仓的 `web/` 拆分产物推送。
+- `polydb-server`（`github.com/polydb/polydb` 的 go/ 子树）：Go 服务端产品线，独立仓，由本仓的 `go/` 拆分产物推送。
+- `polydb-gui`（Rust + GPUI）：桌面 GUI 产品线，仍在本仓 `rust/` 内维护。
+
+三条产品线共用本仓 `spec/` 契约（shim 期内 `polydb/spec` 为 shim，两发布周期后删除，见
+[SHIM-MIGRATION-CONDITIONS.md](./SHIM-MIGRATION-CONDITIONS.md)）。
 
 ## 铁律
 
@@ -23,22 +26,35 @@ polydb 是一个前端与数据库后端严格解耦的通用数据库客户端�
 4. 密码不落库：连接参数只存 `password_ref`，明文只经 keyring（M8）。
 5. Rust 与 Go 双实现，`spec/` 是唯一真相源；契约测试通过后才允许合并。
 
-## 目录结构
+## 目录结构（聚合根；拆分后 web/go 已独立为产品仓）
 
 ```
-polydb/
-├── spec/          # 契约唯一真相源（语言中立）
-├── rust/          # Rust workspace（workspace: polydb）
+polydb/（聚合根）
+├── spec/          # 契约唯一真相源（语言中立）；迁移期 shim，指向 workspace-spec，两周期后删除
+├── rust/          # Rust workspace（workspace: polydb）—— polydb-gui 产品线（桌面 GUI）
 │   ├── crates/    # protocol / core / db-core / db-<name> / storage / app-core / transport / server / ui-*
 │   └── apps/      # polydb-gui（GPUI；server 二进制在 crates/server 内）
-├── go/            # Go module github.com/polydb/polydb
+├── go/            # Go module github.com/polydb/polydb—— polydb-server 产品线（服务端）；拆分后独立为 polydb-server 仓
 │   ├── cmd/       # polydb-server / polydb-tui / polydb-cli
 │   ├── pkg/       # protocol / core / dbcore / db<name> / storage / appcore / transport / server / keyring / sshtunnel
 │   └── internal/tui/
-├── web/           # React 前端（Vite + TS + Monaco）
+├── web/           # React 前端（Vite + TS + Monaco）—— polydb-web 产品线的拆分来源，已独立为 polydb-web 仓
 ├── test/contract/ # 双后端对拍契约测试
-└── docs/          # 各模块说明（drivers / frontends / docker / ssh-tunnel / keyring）
+├── docs/          # 各模块说明（drivers / frontends / docker / ssh-tunnel / keyring）
+└── SHIM-MIGRATION-CONDITIONS.md  # shim 迁移条件与最小路径（两发布周期后删）
 ```
+
+## 产品线拆分说明（2026-12-02）
+
+按 `workspace-redesign-and-ai-prompts.md` §2.3 的收敛目标，`web/` 与 `go/` 已逻辑拆分为两条独立产品线（见 [SPLIT-BOUNDARY.md](./SPLIT-BOUNDARY.md)、[SPLIT-RUNBOOK.md](./SPLIT-RUNBOOK.md)）：
+
+- `polydb-web`：React/Vite 前端，独立仓（React+TS+Monaco，经 msgpack 控制面连服务端），已建仓、推送 split 分支并打 v0.1.0，含独立 CI。
+- `polydb-server`：Go 服务端（HTTP+WS+MCP），独立仓，已建仓、推送 split 分支并打 v0.1.0，含独立 CI。
+- 本仓保留 `rust/`（polydb-gui 产品线）与 `spec/` shim 指针，作为聚合根与契约源。
+
+拆分前已做：split 分支重建、独立构建验证、新仓 CI 配置、git bundle 备份可恢复验证。
+物理拆仓的完整前置条件与迁移步骤见 `SPLIT-BOUNDARY.md` §五、`SHIM-MIGRATION-CONDITIONS.md`。
+
 
 ## 快速开始
 
