@@ -320,10 +320,8 @@ export interface ServerUser {
   host?: string;
 }
 
-export type Action = 'create' | 'drop' | 'grant';
-
 export interface UserOpsRequest {
-  action: Action;
+  action: UserOpsAction;
   user: string;
   host?: string;
   password?: string;
@@ -341,6 +339,8 @@ export interface GenDataRequest {
   /** Multi-table form (single table uses table) */
   tables?: string[];
 }
+
+export type UserOpsAction = 'create' | 'drop' | 'grant';
 
 export interface QueryRequest {
   /** SQL statement to execute */

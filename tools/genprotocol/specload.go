@@ -65,6 +65,16 @@ func loadSchemaFile(spec *Spec, file string, doc *omap) error {
 		if td == nil {
 			td = &TypeDef{Name: name, Kind: "skip"}
 		}
+		// x-web-only：前端展示 DTO，生成 TS 但不参与 Go/Rust 三端比对。
+		// 兼容 bool true 与字符串 "true"（JSON Schema 扩展惯例两者都常见）。
+		if def != nil {
+			xwo := def.get("x-web-only")
+			if b, ok := xwo.(bool); ok && b {
+				td.WebOnly = true
+			} else if strings.EqualFold(asStr(xwo), "true") {
+				td.WebOnly = true
+			}
+		}
 		spec.Types[name] = td
 		spec.Order = append(spec.Order, name)
 	}

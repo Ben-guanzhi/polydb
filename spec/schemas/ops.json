@@ -7,60 +7,158 @@
     "ServerProcess": {
       "type": "object",
       "description": "引擎报告的一条活动会话。",
-      "required": ["id", "user", "client", "db", "state", "command", "time"],
+      "required": [
+        "id",
+        "user",
+        "client",
+        "db",
+        "state",
+        "command",
+        "time"
+      ],
       "properties": {
-        "id": { "type": "string", "description": "Session id" },
-        "user": { "type": "string", "description": "Login user" },
-        "client": { "type": "string", "description": "Client address" },
-        "db": { "type": "string", "description": "Current database" },
-        "state": { "type": "string", "description": "Session state" },
-        "command": { "type": "string", "description": "Current command" },
-        "query": { "type": "string", "description": "Current query (optional)" },
-        "time": { "type": "string", "description": "Duration / timestamp as reported by engine" }
-      }
+        "id": {
+          "type": "string",
+          "description": "Session id"
+        },
+        "user": {
+          "type": "string",
+          "description": "Login user"
+        },
+        "client": {
+          "type": "string",
+          "description": "Client address"
+        },
+        "db": {
+          "type": "string",
+          "description": "Current database"
+        },
+        "state": {
+          "type": "string",
+          "description": "Session state"
+        },
+        "command": {
+          "type": "string",
+          "description": "Current command"
+        },
+        "query": {
+          "type": "string",
+          "description": "Current query (optional)"
+        },
+        "time": {
+          "type": "string",
+          "description": "Duration / timestamp as reported by engine"
+        }
+      },
+      "x-web-only": true
     },
     "ServerVariable": {
       "type": "object",
       "description": "一个服务器系统变量。",
-      "required": ["name", "value"],
+      "required": [
+        "name",
+        "value"
+      ],
       "properties": {
-        "name": { "type": "string" },
-        "value": { "type": "string" },
-        "default": { "type": "string", "description": "Default value (optional)" }
-      }
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "default": {
+          "type": "string",
+          "description": "Default value (optional)"
+        }
+      },
+      "x-web-only": true
     },
     "ServerUser": {
       "type": "object",
       "description": "一个可登录的用户/角色（host 仅 MySQL 系）。",
-      "required": ["name"],
+      "required": [
+        "name"
+      ],
       "properties": {
-        "name": { "type": "string" },
-        "host": { "type": "string", "description": "Host scope (optional)" }
-      }
+        "name": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string",
+          "description": "Host scope (optional)"
+        }
+      },
+      "x-web-only": true
     },
     "UserOpsRequest": {
       "type": "object",
       "description": "用户 DDL 生成请求（内核 UserAdmin 生成、调用方执行）。",
-      "required": ["action", "user"],
+      "required": [
+        "action",
+        "user"
+      ],
       "properties": {
-        "action": { "type": "string", "enum": ["create", "drop", "grant"] },
-        "user": { "type": "string" },
-        "host": { "type": "string" },
-        "password": { "type": "string" },
-        "grant_db": { "type": "string", "description": "Database to grant" }
-      }
+        "action": {
+          "$ref": "#/definitions/UserOpsAction"
+        },
+        "user": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "grant_db": {
+          "type": "string",
+          "description": "Database to grant"
+        }
+      },
+      "x-web-only": true
     },
     "GenDataRequest": {
       "type": "object",
       "description": "造数请求（内核 GenerateInserts 生成、appcore 执行）。",
-      "required": ["table"],
+      "required": [
+        "table"
+      ],
       "properties": {
-        "schema": { "type": "string" },
-        "table": { "type": "string" },
-        "rows": { "type": "integer", "minimum": 0, "description": "Rows to generate (0 = default 10)" },
-        "seed": { "type": "integer", "minimum": 0, "description": "Deterministic seed" },
-        "tables": { "type": "array", "items": { "type": "string" }, "description": "Multi-table form (single table uses table)" }
-      }
+        "schema": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Rows to generate (0 = default 10)"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Deterministic seed"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Multi-table form (single table uses table)"
+        }
+      },
+      "x-web-only": true
+    },
+    "UserOpsAction": {
+      "type": "string",
+      "enum": [
+        "create",
+        "drop",
+        "grant"
+      ],
+      "description": "用户 DDL 动作（前端展示用；后端各自用内部分层类型）",
+      "x-web-only": true
     }
   }
 }

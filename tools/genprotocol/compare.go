@@ -18,7 +18,8 @@ func CheckSide(spec *Spec, side *Side, label string) []string {
 	}
 	for _, name := range spec.Order {
 		def := spec.get(name)
-		if def == nil || def.Kind == "skip" || def.Kind == "alias" {
+		if def == nil || def.Kind == "skip" || def.Kind == "alias" || def.WebOnly {
+			// WebOnly：前端展示 DTO，只生成 TS，不参与 Go/Rust 三端比对。
 			continue
 		}
 		st := side.get(name)

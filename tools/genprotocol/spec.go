@@ -34,6 +34,10 @@ type TypeDef struct {
 	// DocOnly 表示该类型不生成 TS/不作为独立 wire 结构，但其取值集合
 	// 仍参与 spec ↔ 双端比对（ErrorCodes：错误码全集）。
 	DocOnly bool
+	// WebOnly 表示该类型是前端展示 DTO（schema 标 "x-web-only": true）：
+	// 仍生成 TS，但不参与 spec ↔ Go/Rust 三端比对——后端用各自的内部分层
+	// DTO（Go protocol/ops.go、Rust 运维 handler），不强制三端同名同字段。
+	WebOnly bool
 }
 
 // Spec 是全部契约类型的集合。
