@@ -25,7 +25,35 @@ type Backend struct {
 	base string
 	// hub 仅 Go 后端非 nil（进程内 server 的 ProviderHub）：测试观测 hub 层
 	// 状态用（如 §16.19 配置对账的撤下证据）。Rust 后端为 nil。
+	// 端点模式（跨仓）下也为 nil——远程实例的进程内状态不可观测。
 	hub *server.ProviderHub
+	// remote 标记该后端由外部端点注入（跨仓模式），不是本测试进程启动的。
+	// 用于：① 清理时不误杀外部进程；② hub 级白盒断言据此 skip 并登记不可比项。
+	remote bool
+}
+
+// externalEndpoints 返回跨仓模式的端点（POLYDB_GO_BASE / POLYDB_RUST_BASE）。
+//
+// 契约测试跨仓改造（2026-12-02）：拆分后 polydb-server 仓只有 Go server、
+// polydb-gui 聚合根仓有 Rust server，两端不再在同一 checkout。设置这两个
+// 环境变量后，测试通过纯 HTTP 连已部署实例（client.go 本就是纯 HTTP 客户端，
+// 断言层零改动）；不设置则走原「本地构建双后端」模式，保留同仓白盒对拍。
+func externalEndpoints() (goBase, rustBase string) {
+	return os.Getenv("POLYDB_GO_BASE"), os.Getenv("POLYDB_RUST_BASE")
+}
+
+// dialExternalBackend 校验外部端点可达。这是「纪律红线」：端点一旦配置，
+// 拨号失败必须 t.Fatalf —— 绝不能像本地 Rust 那样记 skip，否则会出现
+// 「两个端点都没连上、0 后端、全部测试假绿」。
+func dialExternalBackend(t *testing.T, name, base string) *Backend {
+	t.Helper()
+	if base == "" {
+		t.Fatalf("%s endpoint configured but empty", name)
+	}
+	if err := waitForHealth(base, 10*time.Second); err != nil {
+		t.Fatalf("%s endpoint %s unreachable: %v (external endpoints must be live; configure POLYDB_GO_BASE / POLYDB_RUST_BASE correctly)", name, base, err)
+	}
+	return &Backend{name: name, base: base, remote: true}
 }
 
 // backends 提供全部可用后端：Go 进程内 + Rust 二进制（若已构建）。
@@ -179,13 +207,44 @@ func startGoBackendWithPolicy(t *testing.T, token string, allow []string, provid
 // （多实例：同 key 可出现多条，§16.18——直接 strings.Join 原始 pair。）
 
 // backendsWithToken 同 backends，但服务端以指定 token 启用 Bearer 鉴权（behavior.md §12.1）。
+//
+// 跨仓（端点）模式：POLYDB_GO_BASE / POLYDB_RUST_BASE 任一非空即进入——
+// 只连配置的端点并严格校验可达（不可达即 fatal，不 skip），不再本地构建后端。
+// 注意带 policy/provider 配置的场景（backendsWithPolicy 等）仍需本地模式，
+// 因为这些能力依赖进程内 hub 观测，见各函数内的端点分支说明。
 func backendsWithToken(t *testing.T, token string) []*Backend {
 	t.Helper()
+	goBase, rustBase := externalEndpoints()
+	if goBase != "" || rustBase != "" {
+		return externalBackends(t, goBase, rustBase)
+	}
 	out := []*Backend{startGoBackend(t, token)}
 	if b, err := startRustBackend(t, token); err != nil {
 		t.Logf("rust backend skipped: %v", err)
 	} else {
 		out = append(out, b)
+	}
+	return out
+}
+
+// externalBackends 组装跨仓端点列表。两个端点都为空是调用方错误（fatal）；
+// 只配了一个时只测那一个（另一端不 skip 成"通过"，而是清晰地不纳入列表，
+// 并在日志里说明——避免 silent 假绿）。
+func externalBackends(t *testing.T, goBase, rustBase string) []*Backend {
+	t.Helper()
+	if goBase == "" && rustBase == "" {
+		t.Fatal("cross-repo mode requested but neither POLYDB_GO_BASE nor POLYDB_RUST_BASE is set")
+	}
+	var out []*Backend
+	if goBase != "" {
+		out = append(out, dialExternalBackend(t, "go", goBase))
+	} else {
+		t.Logf("POLYDB_GO_BASE unset; go backend not included in this run")
+	}
+	if rustBase != "" {
+		out = append(out, dialExternalBackend(t, "rust", rustBase))
+	} else {
+		t.Logf("POLYDB_RUST_BASE unset; rust backend not included in this run")
 	}
 	return out
 }

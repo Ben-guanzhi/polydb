@@ -1,0 +1,81 @@
+# polydb 跨仓契约测试（端点模式，2026-12-02）
+#
+# 与 ci.yml 的 contract job（同仓双后端白盒对拍）互补：本 workflow 不构建任何
+# 后端，通过 POLYDB_GO_BASE / POLYDB_RUST_BASE 连已部署的实例，跑纯 HTTP 黑盒对拍。
+# 两个端点由 workflow_dispatch 输入注入；不可达即 fatal（契约测试纪律：端点配置后
+# 不得 skip 成假绿）。
+#
+# 这是拆仓条件 4「test/contract 改跨仓 HTTP 契约测试（不依赖同仓 checkout）」的落点。
+
+name: contract-cross-repo
+
+on:
+  workflow_dispatch:
+    inputs:
+      go_base:
+        description: 'Go server base URL (e.g. https://go.polydb.example)'
+        required: false
+        default: ''
+      rust_base:
+        description: 'Rust server base URL (e.g. https://rust.polydb.example)'
+        required: false
+        default: ''
+
+concurrency:
+  group: contract-cross-repo-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  contract-http:
+    name: contract (cross-repo HTTP endpoints)
+    runs-on: ubuntu-24.04
+    services:
+      # 契约测试里的 DB 场景仍连真实数据库；远端实例需能连到这些端口
+      #（部署实例场景改为连实例侧已配置的 DB，这里保留本地 service 供連本地实例）。
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/contract/go.mod
+          cache-dependency-path: test/contract/go.sum
+
+      - name: guard - at least one endpoint configured
+        env:
+          GO_BASE: ${{ inputs.go_base }}
+          RUST_BASE: ${{ inputs.rust_base }}
+        run: |
+          set -eu
+          if [ -z "$GO_BASE" ] && [ -z "$RUST_BASE" ]; then
+            echo "::error::cross-repo contract test needs at least one endpoint (go_base or rust_base)"
+            exit 1
+          fi
+          echo "go_base=$GO_BASE rust_base=$RUST_BASE"
+
+      - name: contract tests (HTTP endpoints)
+        working-directory: test/contract
+        env:
+          POLYDB_GO_BASE: ${{ inputs.go_base }}
+          POLYDB_RUST_BASE: ${{ inputs.rust_base }}
+          POLYDB_TEST_PG: postgres://postgres@localhost:5432/postgres?sslmode=disable
+          POLYDB_TEST_REDIS: localhost:6379
+          # 注意：端点模式下不构建 Rust 后端、不 provider 源码现场编译——测试进程
+          # 只发 HTTP。带 hub 白盒断言的 provider_config_test 仍走本地模式（不受端点影响）。
+        run: sh "$GITHUB_WORKSPACE/.github/scripts/gate.sh" go test -count=1 -v -timeout 30m ./...

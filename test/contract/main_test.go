@@ -45,10 +45,16 @@ const rustBackendMarker = "polydb-server.exe"
 const providerMarker = "polydb-provider.exe"
 
 // TestMain 兜底清理：包内测试全部结束（含超时）后杀掉遗留的后端与 provider 进程。
+//
+// 跨仓（端点）模式下不执行：后端由外部部署，测试进程既没启动它们，也不该
+// taskkill 镜像名——否则会误杀本机无关的 polydb-server.exe。
 func TestMain(m *testing.M) {
+	goBase, rustBase := externalEndpoints()
 	code := m.Run()
-	killRustBackends()
-	killProviderProcesses()
+	if goBase == "" && rustBase == "" {
+		killRustBackends()
+		killProviderProcesses()
+	}
 	os.Exit(code)
 }
 
