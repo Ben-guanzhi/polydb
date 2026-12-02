@@ -13,8 +13,10 @@ Web / TUI / GUI 前端共用同一套契约；自 2026-12-02 起已按 `workspac
 - `polydb-server`（`github.com/polydb/polydb` 的 go/ 子树）：Go 服务端产品线，独立仓，由本仓的 `go/` 拆分产物推送。
 - `polydb-gui`（Rust + GPUI）：桌面 GUI 产品线，仍在本仓 `rust/` 内维护。
 
-三条产品线共用本仓 `spec/` 契约（shim 期内 `polydb/spec` 为 shim，两发布周期后删除，见
-[SHIM-MIGRATION-CONDITIONS.md](./SHIM-MIGRATION-CONDITIONS.md)）。
+三条产品线共用 L0 契约仓 `workspace-spec/migrated/`（唯一契约源）。
+`polydb/spec` shim 已于 2026-12-02 删除（两个发布周期 + 工程切换全部完成后，见
+[SHIM-MIGRATION-CONDITIONS.md](./SHIM-MIGRATION-CONDITIONS.md)）——genprotocol 通过
+`POLYDB_SPEC_ROOT` 指向契约根，三语言向量测试同样从该契约根读取共享向量。
 
 ## 铁律
 
@@ -24,13 +26,12 @@ Web / TUI / GUI 前端共用同一套契约；自 2026-12-02 起已按 `workspac
 2. driver 层无 UI 假设，`core` / `protocol` 无 IO。
 3. 数据面禁用 JSON：REST 用 MessagePack，WebSocket 用 MessagePack（大结果集 Arrow 为预留扩展），控制面/元数据用 msgpack。
 4. 密码不落库：连接参数只存 `password_ref`，明文只经 keyring（M8）。
-5. Rust 与 Go 双实现，`spec/` 是唯一真相源；契约测试通过后才允许合并。
+5. Rust 与 Go 双实现，`workspace-spec/migrated/`（L0 契约仓）是唯一真相源；契约测试通过后才允许合并。
 
 ## 目录结构（聚合根；拆分后 web/go 已独立为产品仓）
 
 ```
 polydb/（聚合根）
-├── spec/          # 契约唯一真相源（语言中立）；迁移期 shim，指向 workspace-spec，两周期后删除
 ├── rust/          # Rust workspace（workspace: polydb）—— polydb-gui 产品线（桌面 GUI）
 │   ├── crates/    # protocol / core / db-core / db-<name> / storage / app-core / transport / server / ui-*
 │   └── apps/      # polydb-gui（GPUI；server 二进制在 crates/server 内）
@@ -41,7 +42,10 @@ polydb/（聚合根）
 ├── web/           # React 前端（Vite + TS + Monaco）—— polydb-web 产品线的拆分来源，已独立为 polydb-web 仓
 ├── test/contract/ # 双后端对拍契约测试
 ├── docs/          # 各模块说明（drivers / frontends / docker / ssh-tunnel / keyring）
-└── SHIM-MIGRATION-CONDITIONS.md  # shim 迁移条件与最小路径（两发布周期后删）
+└── SHIM-MIGRATION-CONDITIONS.md  # shim 迁移记录（已于 2026-12-02 完成删除）
+
+# 契约源在 workspace-spec/migrated/（L0 仓，不在本仓）：
+#   genprotocol 经 POLYDB_SPEC_ROOT 指向它；三语言向量测试同样从该契约根读取。
 ```
 
 ## 产品线拆分说明（2026-12-02）
@@ -50,7 +54,7 @@ polydb/（聚合根）
 
 - `polydb-web`：React/Vite 前端，独立仓（React+TS+Monaco，经 msgpack 控制面连服务端），已建仓、推送 split 分支并打 v0.1.0，含独立 CI。
 - `polydb-server`：Go 服务端（HTTP+WS+MCP），独立仓，已建仓、推送 split 分支并打 v0.1.0，含独立 CI。
-- 本仓保留 `rust/`（polydb-gui 产品线）与 `spec/` shim 指针，作为聚合根与契约源。
+- 本仓保留 `rust/`（polydb-gui 产品线），作为聚合根；契约源已上移至 `workspace-spec/migrated/`，本仓 `spec/` shim 已删除。
 
 拆分前已做：split 分支重建、独立构建验证、新仓 CI 配置、git bundle 备份可恢复验证。
 物理拆仓的完整前置条件与迁移步骤见 `SPLIT-BOUNDARY.md` §五、`SHIM-MIGRATION-CONDITIONS.md`。

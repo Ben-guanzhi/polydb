@@ -1,8 +1,23 @@
-# polydb/spec shim 迁移条件（2026-12-01 核查 / 2026-12-02 复核）
+# polydb/spec shim 迁移条件（2026-12-01 核查 / 2026-12-02 完成）
 
 > 对应 `workspace-redesign-and-ai-prompts.md` §3.3：「`polydb/spec` 保留为 shim，两个发布周期后删除」。
-> **2026-12-02 复核结论：工程面前置已全部完成，但发现一个独立于 shim 的基线漂移
-> （运维四件套 TS 类型未入 spec），必须先补契约才能安全删除；本轮不删。**
+> **状态：已于 2026-12-02 完成删除。** 下文 §0–§二为迁移前的分析与过程记录（历史），
+> 最终结果见下。
+
+## ✅ 最终结果（2026-12-02）
+
+- `polydb/spec/` 已删除（`git rm -r spec`，19 文件）。删除前完成全部前置：两个发布 tag
+  （polydb / workspace-spec 各 `v0.1.0`、`v0.2.0`）、genprotocol 路径解耦（`POLYDB_SPEC_ROOT`）、
+  3 处向量读取迁移、门禁改造（sync 自校验 + CI 移除 polydb checkout）、TS 契约补齐
+  （`ops.json` + `WebOnly` 机制，消除 `ts --check` 漂移）。
+- 删除前无-spec 演练全绿：四门禁（ts --check / check / ops --check / docs）✅、
+  三语言向量测试（Go / TS / Rust）✅。
+- 权威契约源：`workspace-spec/migrated/`（18 份契约，MANIFEST 自校验通过）。
+  各产品线经 `POLYDB_SPEC_ROOT` 指向它。
+- 备份仍在 `D:\tools\db\.scratch\backup-polydb-20261201.bundle`（13.57 MB，可恢复）。
+- 唯一不可逆点已执行；如需回滚，从备份恢复 `polydb` 仓。
+
+---
 
 ## 0. 2026-12-02 复核更新（覆盖下文早期结论）
 

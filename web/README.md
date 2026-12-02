@@ -26,13 +26,15 @@ npm run build   # tsc + vite build
 
 ## 契约来源
 
-- `src/api/index.ts`：由 `tools/genprotocol` 从 `polydb/spec/` 生成（POLYDB Protocol Types）。
-- 上移后的唯一契约源在 `workspace-spec/`：
-  - `openapi.yaml` / `asyncapi.yaml`：Web 专用契约（owner: polydb-web）
-  - `gen/ts/spec.ts`：跨语言生成的 TS 绑定（与 Go/Rust 绑定同源于 proto）
+- `src/api/index.ts`：由 `tools/genprotocol` 从 L0 契约源 `workspace-spec/migrated/` 生成
+  （POLYDB Protocol Types；`genprotocol` 经 `POLYDB_SPEC_ROOT` 指向契约根）。
+- 唯一契约源在 `workspace-spec/`：
+  - `migrated/schemas/*.json`：含 `ops.json`（运维四件套 WebOnly 展示 DTO，生成 TS 但不参与 Go/Rust 比对）
+  - `migrated/openapi.yaml` / `asyncapi.yaml`：Web 专用契约（owner: polydb-web）
+  - `gen/ts/spec.ts`：跨语言生成的 TS 绑定（与 Go/Rust 绑定同源于 proto；更彻底的模型收敛属后续工程）
 
-迁移期策略：`polydb/spec/` 保留为 shim 两个发布周期，之后本目录的 API 类型
-改由 `workspace-spec/gen/ts` 直接生成。
+`polydb/spec` shim 已于 2026-12-02 删除（两发布周期 + 工程切换完成）；本目录 API 类型
+现完全由 `workspace-spec/migrated` 经 `tools/genprotocol` 生成，禁止手写。
 
 ## 拆仓路线
 

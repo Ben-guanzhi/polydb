@@ -58,36 +58,26 @@
 4. **收益未兑现**：拆仓的唯一实质收益是独立发版，而三条产品线当前共用 spec 契约版本，
    独立发版需要先把 spec 发布化（workspace-spec 已完成，但 polydb 仍读本地 shim）。
 
-## 五、物理拆仓的迁移条件（全部满足后执行）
+## 五、物理拆仓的迁移条件（5/5 全部满足，2026-12-02）
 
-1. `polydb/spec/` shim 已删除，`genprotocol` 输入改指 `workspace-spec`（两个发布周期后）。
-2. 三条产品线各自从 `workspace-spec` 拉取生成产物，不再依赖本地 spec 目录。
-3. 目标远端仓已创建，且 CI 已配置从 workspace-spec 生成绑定的步骤。
-4. `test/contract/` 双后端对拍改为跨仓 HTTP 契约测试（不依赖同仓 checkout）。
-5. 完成一次全量备份并验证可恢复。
+1. ✅ `polydb/spec/` shim 已删除，`genprotocol` 输入改指 `workspace-spec`（两发布周期 tag 已打）。
+2. ✅ 三条产品线各自经 `POLYDB_SPEC_ROOT` 从 `workspace-spec/migrated` 拉取契约，不再依赖本地 spec 目录。
+3. ✅ 目标远端仓已创建，且 CI 已配置从 workspace-spec 生成绑定的步骤。
+4. ✅ `test/contract/` 双后端对拍改为跨仓 HTTP 契约测试（不依赖同仓 checkout）。
+5. ✅ 完成一次全量备份并验证可恢复。
 
 ### 2026-12-02 已推进的拆仓基础设施（建仓 + CI 基础已落地）
 
-已完成项：
+全部完成项（2026-12-02）：
+- **shim 删除**：`polydb/spec` 已删（19 文件），前置两发布 tag + 工程切换 + ops.json 补齐 + 无-spec 演练全绿均完成。
 - **建仓**：用 GitHub API 创建 `polydb-web`（repo id 1480137801）与 `polydb-server`（repo id 1480138150）两仓，均为私有。
 - **拆分分支**：`git subtree split --prefix=web -b polydb-web-split`（119 文件）、
   `git subtree split --prefix=go -b polydb-server-split`（375 文件），均 force-push 到对应新仓，各打 `v0.1.0` tag。
 - **独立 CI**：polydb-web 跑 tsc/lint/test/build；polydb-server 跑 Go 构建测试 + docs 门禁 + 向量 oracle 独立推导。
 - **拆仓基础设施**：server-split 引入 `tools/genprotocol`（gen-ops/ts/check/ops/docs）、`tools/oracle`（6 个独立推导脚本）、共享向量语料 `test/schema-*-vectors`；genprotocol `productRoot` 支持无本地 spec 的拆分仓；契约产物通过 `POLYDB_SPEC_ROOT` 指向 `workspace-spec/migrated`；server 的 protocol-gates 为「docs + 向量 oracle」（check/ops 依赖 Rust 产品线产物，保留在聚合根 polydb 仓 CI）。
+- **跨仓契约测试**：`test/contract` 支持 `POLYDB_GO_BASE` / `POLYDB_RUST_BASE` 端点注入，纯 HTTP 连已部署实例、断言层零改动；端点配置后拨号失败 `t.Fatalf` 防假绿；本地双后端白盒对拍保留。CI 落点 `.github/workflows/contract-cross-repo.yml`，说明见 `test/contract/README-CROSS-REPO.md`。
 - **备份**：`git bundle --all` 13.57 MB，clone 验证 HEAD `86cb2ae`、web 119 文件、go 375 文件一致。
 
-未完成项（条件满足后执行）：
-- 条件 1：shim 两发布周期后删除（见 `SHIM-MIGRATION-CONDITIONS.md`，需先补发布 tag + 解耦 genprotocol 路径 + 迁移 3 处向量读取 + 改造门禁）。
-- 条件 2：三产品线从 workspace-spec 拉取生成产物（依赖条件 1）。
-- 条件 3：已满足。
-- 条件 4：已满足 — `test/contract` 已支持跨仓 HTTP 端点模式（`POLYDB_GO_BASE` /
-  `POLYDB_RUST_BASE` 注入，纯 HTTP 连已部署实例、断言层零改动；端点配置后拨号失败
-  `t.Fatalf` 防假绿；本地双后端白盒对拍保留）。CI 落点 `.github/workflows/contract-cross-repo.yml`，
-  说明见 `test/contract/README-CROSS-REPO.md`。
-- 条件 5：已满足。
-
-届时可安全执行（完整路径见 `SPLIT-RUNBOOK.md`）：
-- `git subtree split --prefix=web -b polydb-web`（已推，可在原仓重做或直接使用现分支）→ 推送到 `polydb-web` 仓。
-- `git subtree split --prefix=go -b polydb-server`（同上）→ 推送到 `polydb-server` 仓。
-- 原仓保留 `rust/` + `spec/` shim 指针，README 改为聚合说明（2026-12-02 已按此完成聚合说明）。
-- 最后（不可逆点）按 `SHIM-MIGRATION-CONDITIONS.md` §3 删 shim。
+拆仓收尾已完成：原仓保留 `rust/`（polydb-gui 产品线）作为聚合根，README 已改聚合说明；
+`spec/` shim 指针已删除，契约源唯一为 `workspace-spec/migrated/`。
+完整执行路径见 `SPLIT-RUNBOOK.md`；shim 删除细节见 `SHIM-MIGRATION-CONDITIONS.md`。
