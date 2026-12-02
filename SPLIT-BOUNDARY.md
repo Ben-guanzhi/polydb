@@ -66,12 +66,25 @@
 4. `test/contract/` 双后端对拍改为跨仓 HTTP 契约测试（不依赖同仓 checkout）。
 5. 完成一次全量备份并验证可恢复。
 
-届时可安全执行：
-- `git subtree split --prefix=web -b polydb-web` → 推送到 `polydb-web` 仓
-- `git subtree split --prefix=go -b polydb-server` → 推送到 `polydb-server` 仓
-- 原仓保留 `rust/` + `spec/` shim 指针，README 改为聚合说明
+### 2026-12-02 已推进的拆仓基础设施（建仓 + CI 基础已落地）
 
-## 六、回滚
+已完成项：
+- **建仓**：用 GitHub API 创建 `polydb-web`（repo id 1480137801）与 `polydb-server`（repo id 1480138150）两仓，均为私有。
+- **拆分分支**：`git subtree split --prefix=web -b polydb-web-split`（119 文件）、
+  `git subtree split --prefix=go -b polydb-server-split`（375 文件），均 force-push 到对应新仓，各打 `v0.1.0` tag。
+- **独立 CI**：polydb-web 跑 tsc/lint/test/build；polydb-server 跑 Go 构建测试 + docs 门禁 + 向量 oracle 独立推导。
+- **拆仓基础设施**：server-split 引入 `tools/genprotocol`（gen-ops/ts/check/ops/docs）、`tools/oracle`（6 个独立推导脚本）、共享向量语料 `test/schema-*-vectors`；genprotocol `productRoot` 支持无本地 spec 的拆分仓；契约产物通过 `POLYDB_SPEC_ROOT` 指向 `workspace-spec/migrated`；server 的 protocol-gates 为「docs + 向量 oracle」（check/ops 依赖 Rust 产品线产物，保留在聚合根 polydb 仓 CI）。
+- **备份**：`git bundle --all` 13.57 MB，clone 验证 HEAD `86cb2ae`、web 119 文件、go 375 文件一致。
 
-本轮只新增本文件 + 各产品线 README 的所有权说明，不改任何代码、路径或 git 历史。
-回滚即删除本文件与对应 README 段落。
+未完成项（条件满足后执行）：
+- 条件 1：shim 两发布周期后删除（见 `SHIM-MIGRATION-CONDITIONS.md`，需先补发布 tag + 解耦 genprotocol 路径 + 迁移 3 处向量读取 + 改造门禁）。
+- 条件 2：三产品线从 workspace-spec 拉取生成产物（依赖条件 1）。
+- 条件 3：已满足。
+- 条件 4：`test/contract` 改跨仓 HTTP 对拍（保留原同仓双后端对拍，属 Rust/Go 产品线范畴，非 server 拆分必需）。
+- 条件 5：已满足。
+
+届时可安全执行（完整路径见 `SPLIT-RUNBOOK.md`）：
+- `git subtree split --prefix=web -b polydb-web`（已推，可在原仓重做或直接使用现分支）→ 推送到 `polydb-web` 仓。
+- `git subtree split --prefix=go -b polydb-server`（同上）→ 推送到 `polydb-server` 仓。
+- 原仓保留 `rust/` + `spec/` shim 指针，README 改为聚合说明（2026-12-02 已按此完成聚合说明）。
+- 最后（不可逆点）按 `SHIM-MIGRATION-CONDITIONS.md` §3 删 shim。
