@@ -80,7 +80,10 @@
 - 条件 1：shim 两发布周期后删除（见 `SHIM-MIGRATION-CONDITIONS.md`，需先补发布 tag + 解耦 genprotocol 路径 + 迁移 3 处向量读取 + 改造门禁）。
 - 条件 2：三产品线从 workspace-spec 拉取生成产物（依赖条件 1）。
 - 条件 3：已满足。
-- 条件 4：`test/contract` 改跨仓 HTTP 对拍（保留原同仓双后端对拍，属 Rust/Go 产品线范畴，非 server 拆分必需）。
+- 条件 4：已满足 — `test/contract` 已支持跨仓 HTTP 端点模式（`POLYDB_GO_BASE` /
+  `POLYDB_RUST_BASE` 注入，纯 HTTP 连已部署实例、断言层零改动；端点配置后拨号失败
+  `t.Fatalf` 防假绿；本地双后端白盒对拍保留）。CI 落点 `.github/workflows/contract-cross-repo.yml`，
+  说明见 `test/contract/README-CROSS-REPO.md`。
 - 条件 5：已满足。
 
 届时可安全执行（完整路径见 `SPLIT-RUNBOOK.md`）：
