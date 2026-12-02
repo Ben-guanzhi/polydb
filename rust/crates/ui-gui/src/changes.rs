@@ -820,12 +820,16 @@ mod tests {
     /// 三份实现因此不能各自漂移（LENS-04）。
     #[test]
     fn zero_row_guard_vectors_agree() {
-        let path = format!(
-            "{}/../../../spec/vectors/zero-row-guard.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let raw =
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        // 共享向量路径：优先本地 polydb/spec/vectors，独立产品仓无本地 spec 时由
+        // POLYDB_SPEC_ROOT 指向契约根（如 workspace-spec/migrated）。
+        let mut vector_path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../spec/vectors/zero-row-guard.json");
+        if let Ok(roots) = std::env::var("POLYDB_SPEC_ROOT") {
+            vector_path = std::path::PathBuf::from(roots).join("vectors/zero-row-guard.json");
+        }
+        let raw = std::fs::read_to_string(&vector_path)
+            .unwrap_or_else(|e| panic!("read shared vectors {vector_path:?}: {e}"));
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse vectors");
         let cases = doc["cases"].as_array().expect("cases array");
         assert!(!cases.is_empty(), "shared vectors are empty");

@@ -359,7 +359,16 @@ func sortedKeysBool(m map[string]bool) []string {
 }
 
 func specDatabaseKinds(repo string) (map[string]bool, error) {
-	p := filepath.Join(repo, "spec", "schemas", "common.json")
+	// 契约根：优先 POLYDB_SPEC_ROOT（解耦后），否则本地 spec/。
+	specRoot := repo
+	if env := os.Getenv("POLYDB_SPEC_ROOT"); env != "" {
+		specRoot = env
+	}
+	p := filepath.Join(specRoot, "spec", "schemas", "common.json")
+	// 契约根已指向 workspace-spec/migrated 时，其本身就是契约根，无需再拼 spec/ 子目录。
+	if _, err := os.Stat(p); err != nil {
+		p = filepath.Join(specRoot, "schemas", "common.json")
+	}
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err

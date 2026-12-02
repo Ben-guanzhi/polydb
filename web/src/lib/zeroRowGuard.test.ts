@@ -3,7 +3,7 @@
 // implementations cannot drift (LENS-04).
 
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { needsRowProbe, probeAllowsCommit, type GuardStatement } from './changes';
@@ -20,8 +20,19 @@ interface VectorCase {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
+// 共享向量路径：优先本地 polydb/spec/vectors，独立产品仓无本地 spec 时由
+// POLYDB_SPEC_ROOT 指向契约根（如 workspace-spec/migrated）。
+function sharedVectorPath(): string {
+  const local = resolve(here, '../../../spec/vectors/zero-row-guard.json');
+  try {
+    return existsSync(local) ? local : resolve(process.env.POLYDB_SPEC_ROOT ?? '', 'vectors/zero-row-guard.json');
+  } catch {
+    return local;
+  }
+}
+
 const vectors = JSON.parse(
-  readFileSync(resolve(here, '../../../spec/vectors/zero-row-guard.json'), 'utf8'),
+  readFileSync(sharedVectorPath(), 'utf8'),
 ) as { cases: VectorCase[] };
 
 describe('zero-row guard contract', () => {

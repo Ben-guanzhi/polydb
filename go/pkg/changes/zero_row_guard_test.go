@@ -8,6 +8,7 @@ package changes
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -22,8 +23,22 @@ type zeroRowCase struct {
 	AllowsCommit   bool   `json:"allows_commit"`
 }
 
+func sharedVectorPath(t *testing.T) string {
+	// 优先本地 polydb/spec/vectors（产品仓自带契约根）；独立产品仓无本地 spec 时，
+	// 由 POLYDB_SPEC_ROOT 指向契约根（如 workspace-spec/migrated）读取。
+	local := "../../../spec/vectors/zero-row-guard.json"
+	if _, err := os.Stat(local); err == nil {
+		return local
+	}
+	root := os.Getenv("POLYDB_SPEC_ROOT")
+	if root == "" {
+		t.Fatal("shared vectors not found and POLYDB_SPEC_ROOT unset; set it or run from polydb/spec")
+	}
+	return filepath.Join(root, "vectors", "zero-row-guard.json")
+}
+
 func TestZeroRowGuardVectors(t *testing.T) {
-	raw, err := os.ReadFile("../../../spec/vectors/zero-row-guard.json")
+	raw, err := os.ReadFile(sharedVectorPath(t))
 	if err != nil {
 		t.Fatalf("read shared vectors: %v", err)
 	}

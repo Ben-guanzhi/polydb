@@ -18,7 +18,10 @@ func main() {
 	if repo == "" {
 		fatal("cannot locate project root (spec/schemas/common.json not found above cwd)")
 	}
-	specDir := flag.String("spec", filepath.Join(repo, "spec"), "spec directory")
+	// specDir 默认指向契约根：过渡期用产品仓内 spec/（契约根 = spec/），设置
+	// POLYDB_SPEC_ROOT 后指向任意契约根（如 workspace-spec/migrated，其本身含 schemas/）。
+	defaultSpec := specRoot()
+	specDir := flag.String("spec", defaultSpec, "spec directory (contract root; default from POLYDB_SPEC_ROOT or repo/spec)")
 	rustDir := flag.String("rust", filepath.Join(repo, "rust", "crates", "protocol", "src"), "rust protocol src dir")
 	goDir := flag.String("go", filepath.Join(repo, "go", "pkg", "protocol"), "go protocol dir")
 	tsFile := flag.String("ts", filepath.Join(repo, "web", "src", "api", "index.ts"), "TS output file")
@@ -52,8 +55,9 @@ func main() {
 	}
 }
 
-// repoRoot 从当前目录向上查找包含 spec/schemas/common.json 的项目根。
-func repoRoot() string {
+// productRoot 定位 polydb 产品仓根（含 spec/rust/go/web 产物目录）。
+// 从当前目录向上查找含 spec/schemas/common.json 的目录。
+func productRoot() string {
 	dir, _ := os.Getwd()
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "spec", "schemas", "common.json")); err == nil {
@@ -65,6 +69,25 @@ func repoRoot() string {
 		}
 		dir = parent
 	}
+}
+
+// specRoot 定位契约根目录（含 schemas/common.json），用于四门禁加载契约。
+//
+// 解耦（2026-12-02）：默认仍用产品仓内的 spec/（过渡期兼容本地 genprotocol 行为）；
+// 设置 POLYDB_SPEC_ROOT 环境变量后指向任意契约根（如 workspace-spec/migrated），
+// 让 polydb-server 等独立产品仓能在无本地 spec 的仓里跑四门禁。
+func specRoot() string {
+	if env := os.Getenv("POLYDB_SPEC_ROOT"); env != "" {
+		if _, err := os.Stat(filepath.Join(env, "schemas", "common.json")); err == nil {
+			return env
+		}
+	}
+	return filepath.Join(productRoot(), "spec")
+}
+
+// repoRoot 返回产品仓根（用于定位 rust/go/ts 产物目录）。
+func repoRoot() string {
+	return productRoot()
 }
 
 func loadSpecModel(specDir string) *Spec {
