@@ -183,45 +183,6 @@ export interface IndexColumn {
   prefix_length?: number | null;
 }
 
-// ─── 运维四件套（§376）：会话 / 服务器变量 / 用户 / 造数 ──────
-
-export interface ServerProcess {
-  id: string;
-  user: string;
-  client?: string;
-  db?: string;
-  state?: string;
-  command?: string;
-  query?: string;
-  time?: string;
-}
-
-export interface ServerVariable {
-  name: string;
-  value: string;
-  default?: string;
-}
-
-export interface ServerUser {
-  name: string;
-  host?: string;
-}
-
-export interface UserOpsRequest {
-  action: 'create' | 'drop' | 'grant';
-  user: string;
-  host?: string;
-  password?: string;
-  grant_db?: string;
-}
-
-export interface GenDataRequest {
-  schema?: string;
-  table: string;
-  rows?: number;
-  seed?: number;
-}
-
 export interface ForeignKeyInfo {
   name: string;
   /** Local column names */
@@ -325,6 +286,60 @@ export interface DdlScript {
   pragmas_outside_tx: boolean;
   /** 该数据库种类的 DDL 是否可在事务内执行（SQLite 实测 true，取证 G7） */
   ddl_in_tx: boolean;
+}
+
+export interface ServerProcess {
+  /** Session id */
+  id: string;
+  /** Login user */
+  user: string;
+  /** Client address */
+  client: string;
+  /** Current database */
+  db: string;
+  /** Session state */
+  state: string;
+  /** Current command */
+  command: string;
+  /** Current query (optional) */
+  query?: string;
+  /** Duration / timestamp as reported by engine */
+  time: string;
+}
+
+export interface ServerVariable {
+  name: string;
+  value: string;
+  /** Default value (optional) */
+  default?: string;
+}
+
+export interface ServerUser {
+  name: string;
+  /** Host scope (optional) */
+  host?: string;
+}
+
+export type Action = 'create' | 'drop' | 'grant';
+
+export interface UserOpsRequest {
+  action: Action;
+  user: string;
+  host?: string;
+  password?: string;
+  /** Database to grant */
+  grant_db?: string;
+}
+
+export interface GenDataRequest {
+  schema?: string;
+  table: string;
+  /** Rows to generate (0 = default 10) */
+  rows?: number;
+  /** Deterministic seed */
+  seed?: number;
+  /** Multi-table form (single table uses table) */
+  tables?: string[];
 }
 
 export interface QueryRequest {
