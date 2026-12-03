@@ -46,13 +46,23 @@ import re
 # 独立性不受影响：读的是**契约**（声明的真相源），不是任一端的实现。
 # 至于"契约本身写错了怎么办"——那不是 oracle 的职责，由 spec 评审与
 # `genprotocol ops` 门禁负责；oracle 只保证"语料 == 契约 + 规则文本"。
-_SPEC_REL = os.path.join("spec", "schemas", "schemadiff-ops.json")
+_SPEC_REL = os.path.join("schemas", "schemadiff-ops.json")
 
 
 def _spec_path():
+    # 契约根优先级：POLYDB_SPEC_ROOT → vendored contracts/spec（本仓自包含，
+    # CI 无兄弟仓也能跑）→ 历史 spec/ shim 路径。shim 删除后仅前两者有效。
+    env = os.environ.get("POLYDB_SPEC_ROOT")
+    if env:
+        p = os.path.join(os.path.abspath(env), _SPEC_REL)
+        if os.path.exists(p):
+            return p
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.abspath(os.path.join(here, "..", ".."))
-    return os.path.join(root, _SPEC_REL)
+    vendored = os.path.join(root, "contracts", "spec", _SPEC_REL)
+    if os.path.exists(vendored):
+        return vendored
+    return os.path.join(root, "spec", _SPEC_REL)
 
 
 # 契约里必须存在的 op（只列 id，值从契约读）。增删 op 时这里会先红，

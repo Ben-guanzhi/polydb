@@ -396,9 +396,10 @@ impl MssqlConn {
     /// 与它竞争的请求（心跳 ping、正在执行的语句）仍会走到这里。`unwrap()` 会让
     /// 服务端任务直接中止——客户端只看到"没有响应"，而且 parking_lot 的锁不
     /// 中毒，下一次照样 panic。统一从这里取引用，错误码稳定可判。
-    fn locked_client<'a>(
-        client: &'a mut Option<Client<Compat<TcpStream>>>,
-    ) -> CoreResult<&'a mut Client<Compat<TcpStream>>> {
+    // 显式生命周期可省略（clippy::needless_lifetimes，CI -D warnings 视为 error）。
+    fn locked_client(
+        client: &mut Option<Client<Compat<TcpStream>>>,
+    ) -> CoreResult<&mut Client<Compat<TcpStream>>> {
         client
             .as_mut()
             .ok_or_else(|| CoreError::Driver("mssql connection is closed".into()))
