@@ -657,7 +657,10 @@ impl SqlDriver for OracleConn {
     async fn list_columns(&self, schema: &str, table: &str) -> CoreResult<Vec<ColumnInfo>> {
         let conn = self.conn.lock();
         let mut rows = conn
-            .query_as::<(String, String, String, i32, Option<String>, String)>(COLUMNS_SQL, &[&schema, &table])
+            .query_as::<(String, String, String, i32, Option<String>, String)>(
+                COLUMNS_SQL,
+                &[&schema, &table],
+            )
             .map_err(|e| CoreError::Driver(format!("list_columns: {e}")))?;
 
         let mut cols: Vec<ColumnInfo> = Vec::new();
@@ -1113,14 +1116,18 @@ mod catalog_contract {
     use super::*;
 
     fn collapse(s: &str) -> String {
-        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
     }
 
     /// 契约向量（内核仓库持有）：本 crate 只断言自己的目录 SQL 常量。
     fn markers(engine: &str, kind: &str) -> Vec<String> {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../dbcore/spec/vectors/catalog-contract.json");
-        let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let raw =
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse catalog contract");
         doc["engines"][engine][kind]
             .as_array()

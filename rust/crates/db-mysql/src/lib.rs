@@ -388,7 +388,8 @@ impl DatabaseDriver for MySqlConn {
 
 /// 目录配方（C3）。`pub` 让本 crate 的 `catalog_contract` 测试直接断言 SQL 内容；
 /// 跨语言契约由内核仓库的 `dbcore/spec/vectors/catalog-contract.json` 持有。
-pub const TABLES_SQL: &str = "SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES \
+pub const TABLES_SQL: &str =
+    "SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES \
      WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME";
 
 pub const COLUMNS_SQL: &str = "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE = 'YES', COLUMN_DEFAULT, EXTRA, ORDINAL_POSITION, \
@@ -484,10 +485,10 @@ impl SqlDriver for MySqlConn {
     async fn list_tables(&self, schema: &str) -> CoreResult<Vec<TableInfo>> {
         // C1：表注释与内核 `CatalogTables` 同源（`information_schema.TABLES.TABLE_COMMENT`）。
         let rows = sqlx::query(TABLES_SQL)
-        .bind(schema)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| CoreError::Driver(format!("list_tables: {e}")))?;
+            .bind(schema)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| CoreError::Driver(format!("list_tables: {e}")))?;
         Ok(rows
             .iter()
             .map(|r| TableInfo {
@@ -507,11 +508,11 @@ impl SqlDriver for MySqlConn {
     async fn list_columns(&self, schema: &str, table: &str) -> CoreResult<Vec<ColumnInfo>> {
         // C1：列注释同理（`COLUMN_COMMENT`，内核 `CatalogColumns` 的同一列）。
         let rows = sqlx::query(COLUMNS_SQL)
-        .bind(schema)
-        .bind(table)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| CoreError::Driver(format!("list_columns: {e}")))?;
+            .bind(schema)
+            .bind(table)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| CoreError::Driver(format!("list_columns: {e}")))?;
 
         let mut cols: Vec<ColumnInfo> = rows
             .iter()
@@ -876,14 +877,18 @@ mod catalog_contract {
     use super::*;
 
     fn collapse(s: &str) -> String {
-        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
     }
 
     /// 契约向量（内核仓库持有）：本 crate 只断言自己的目录 SQL 常量。
     fn markers(engine: &str, kind: &str) -> Vec<String> {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../dbcore/spec/vectors/catalog-contract.json");
-        let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let raw =
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse catalog contract");
         doc["engines"][engine][kind]
             .as_array()

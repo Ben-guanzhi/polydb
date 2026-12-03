@@ -336,11 +336,7 @@ impl MssqlConn {
     ) -> CoreResult<(Vec<Row>, Option<Vec<ResultColumn>>)> {
         let mut client = self.client.lock();
         let client = Self::locked_client(&mut client)?;
-        let stream = timed_within(
-            what,
-            STATEMENT_TIMEOUT,
-            client.query(sql, refs),
-        )?;
+        let stream = timed_within(what, STATEMENT_TIMEOUT, client.query(sql, refs))?;
         // 物化上限（polydb_db_core::row_cap，behavior.md §5）：逐行拉取到上限
         // 即停——into_first_result 会把整个结果集收进内存。MSSQL 另有
         // STATEMENT_TIMEOUT 兜底墙钟，但那不限制行数 × 行宽的内存总量。
@@ -484,7 +480,11 @@ impl MssqlConn {
         } else {
             let mut client = self.client.lock();
             let client = Self::locked_client(&mut client)?;
-            let result = timed_within("execute failed", STATEMENT_TIMEOUT, client.execute(sql, &refs))?;
+            let result = timed_within(
+                "execute failed",
+                STATEMENT_TIMEOUT,
+                client.execute(sql, &refs),
+            )?;
             let affected = result.rows_affected().first().copied().unwrap_or(0);
             Ok(QueryResult {
                 columns: vec![],
@@ -653,7 +653,11 @@ impl SqlDriver for MssqlConn {
         } else {
             let mut client = self.client.lock();
             let client = Self::locked_client(&mut client)?;
-            let result = timed_within("execute failed", STATEMENT_TIMEOUT, client.execute(sql, &refs))?;
+            let result = timed_within(
+                "execute failed",
+                STATEMENT_TIMEOUT,
+                client.execute(sql, &refs),
+            )?;
             let affected = result.rows_affected().first().copied().unwrap_or(0);
             Ok(QueryResult {
                 columns: vec![],
@@ -1140,14 +1144,18 @@ mod catalog_contract {
     use super::*;
 
     fn collapse(s: &str) -> String {
-        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
     }
 
     /// 契约向量（内核仓库持有）：本 crate 只断言自己的目录 SQL 常量。
     fn markers(engine: &str, kind: &str) -> Vec<String> {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../dbcore/spec/vectors/catalog-contract.json");
-        let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let raw =
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse catalog contract");
         doc["engines"][engine][kind]
             .as_array()

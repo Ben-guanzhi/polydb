@@ -540,10 +540,10 @@ impl SqlDriver for PostgresConn {
     async fn list_tables(&self, schema: &str) -> CoreResult<Vec<TableInfo>> {
         // C1：表注释与内核 `CatalogTables` 同源——`obj_description(oid,'pg_class')`。
         let rows = sqlx::query(TABLES_SQL)
-        .bind(schema)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| CoreError::Driver(format!("list_tables: {e}")))?;
+            .bind(schema)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| CoreError::Driver(format!("list_tables: {e}")))?;
         Ok(rows
             .iter()
             .map(|r| TableInfo {
@@ -562,11 +562,11 @@ impl SqlDriver for PostgresConn {
 
     async fn list_columns(&self, schema: &str, table: &str) -> CoreResult<Vec<ColumnInfo>> {
         let rows = sqlx::query(COLUMNS_SQL)
-        .bind(schema)
-        .bind(table)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| CoreError::Driver(format!("list_columns: {e}")))?;
+            .bind(schema)
+            .bind(table)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| CoreError::Driver(format!("list_columns: {e}")))?;
 
         let mut cols: Vec<ColumnInfo> = rows
             .iter()
@@ -760,10 +760,10 @@ impl SqlDriver for PostgresConn {
         // 表达式必须同形，否则批量与逐表对同一列给出不同的 is_auto_increment
         //（等价契约测试会红）。
         let rows = sqlx::query(BATCH_COLUMNS_SQL)
-        .bind(schema)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| CoreError::Driver(format!("batch_columns: {e}")))?;
+            .bind(schema)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| CoreError::Driver(format!("batch_columns: {e}")))?;
 
         Ok(Some(
             rows.iter()
@@ -924,7 +924,10 @@ fn render_create_table(
     cols: &[ColumnInfo],
     pk: Option<(&str, &[String])>,
 ) -> String {
-    let mut out = format!("CREATE TABLE {qualified} (\n{})", render_create_columns(cols));
+    let mut out = format!(
+        "CREATE TABLE {qualified} (\n{})",
+        render_create_columns(cols)
+    );
     if let Some((name, pk_cols)) = pk {
         let quoted: Vec<String> = pk_cols.iter().map(|c| quote_ident(c)).collect();
         out.push_str(&format!(
@@ -1110,7 +1113,9 @@ mod create_ddl_tests {
             "primary key must not be inlined into a column: {out}"
         );
         assert!(
-            out.contains("ALTER TABLE \"s\".\"t\" ADD CONSTRAINT \"t_pkey\" PRIMARY KEY (\"a\", \"b\")"),
+            out.contains(
+                "ALTER TABLE \"s\".\"t\" ADD CONSTRAINT \"t_pkey\" PRIMARY KEY (\"a\", \"b\")"
+            ),
             "table-level constraint missing: {out}"
         );
         // 列本身仍要保留 NOT NULL（旧实现被 PRIMARY KEY 顶掉）。
@@ -1139,7 +1144,8 @@ mod catalog_contract {
     fn markers(engine: &str, kind: &str) -> Vec<String> {
         let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../../dbcore/spec/vectors/catalog-contract.json");
-        let raw = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+        let raw =
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse catalog contract");
         doc["engines"][engine][kind]
             .as_array()
@@ -1150,7 +1156,10 @@ mod catalog_contract {
     }
 
     fn collapse(s: &str) -> String {
-        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
     }
 
     fn assert_markers(engine: &str, kind: &str, sql: &str) {

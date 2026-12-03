@@ -706,10 +706,7 @@ async fn m14_comments_reported() {
     must_exec(&c, &refs).await;
 
     let tables = c.list_tables(schema).await.unwrap();
-    let t = tables
-        .iter()
-        .find(|t| t.name == "m14")
-        .expect("m14 table");
+    let t = tables.iter().find(|t| t.name == "m14").expect("m14 table");
     assert_eq!(
         t.comment.as_deref(),
         Some("table comment"),
@@ -717,10 +714,7 @@ async fn m14_comments_reported() {
     );
 
     let cols = c.list_columns(schema, "m14").await.unwrap();
-    let note = cols
-        .iter()
-        .find(|x| x.name == "note")
-        .expect("note column");
+    let note = cols.iter().find(|x| x.name == "note").expect("note column");
     assert_eq!(
         note.comment.as_deref(),
         Some("column comment"),

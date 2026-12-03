@@ -20,15 +20,18 @@ interface VectorCase {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-// 共享向量路径：优先本地 polydb/spec/vectors，独立产品仓无本地 spec 时由
-// POLYDB_SPEC_ROOT 指向契约根（如 workspace-spec/migrated）。
+// 共享向量路径，优先级：
+//   1. web/contracts/vector/zero-row-guard.json（vendored 契约副本，CI 自包含）
+//   2. POLYDB_SPEC_ROOT/vectors/zero-row-guard.json（本地工作区契约根）
+//   3. polydb/spec/vectors/zero-row-guard.json（历史 shim 路径，兼容本地）
 function sharedVectorPath(): string {
+  const vendored = resolve(here, '../../contracts/vector/zero-row-guard.json');
+  if (existsSync(vendored)) return vendored;
   const local = resolve(here, '../../../spec/vectors/zero-row-guard.json');
-  try {
-    return existsSync(local) ? local : resolve(process.env.POLYDB_SPEC_ROOT ?? '', 'vectors/zero-row-guard.json');
-  } catch {
-    return local;
-  }
+  if (existsSync(local)) return local;
+  const root = process.env.POLYDB_SPEC_ROOT;
+  if (root) return resolve(root, 'vectors/zero-row-guard.json');
+  return vendored; // 触发清晰的文件不存在错误，而非空路径解析
 }
 
 const vectors = JSON.parse(

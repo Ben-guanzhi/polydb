@@ -9,7 +9,9 @@ polydb-core = { workspace = true }
 polydb-app-core = { workspace = true }
 polydb-storage = { workspace = true }
 axum = { workspace = true, features = ["ws"] }
-tokio = { workspace = true, features = ["sync", "time"] }
+# signal: provider_config.rs 的 SIGHUP 重载仅在 Unix 编译，但 Cargo feature
+# 是 crate 级合并的——CI（Linux）缺它会导致 `cannot find signal in tokio`。
+tokio = { workspace = true, features = ["sync", "time", "signal"] }
 rmp-serde = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

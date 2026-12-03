@@ -7,9 +7,9 @@ use rusqlite::Connection as RusqliteConnection;
 
 use polydb_core::error_classify::driver_error;
 use polydb_core::{
-    ColumnInfo, CoreError, CoreResult, DatabaseKind, ForeignKeyAction, ForeignKeyInfo,
-    IndexInfo, IsolationLevel, QueryResult, ResultColumn, SchemaInfo, StatementType,
-    TableInfo, TableType, Value,
+    ColumnInfo, CoreError, CoreResult, DatabaseKind, ForeignKeyAction, ForeignKeyInfo, IndexInfo,
+    IsolationLevel, QueryResult, ResultColumn, SchemaInfo, StatementType, TableInfo, TableType,
+    Value,
 };
 use polydb_db_core::{DatabaseDriver, SqlDriver, TxMode};
 

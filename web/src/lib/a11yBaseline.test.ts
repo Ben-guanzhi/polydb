@@ -9,15 +9,22 @@
 // 扫描是启发式的（正则过 TSX），判定标准从宽：只有"开标签无 aria/title 且
 // 渲染文本缺字母数字"才算违规——表达式子文本按可能提供文本处理。
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const CONTRACT_PATH = join(here, '../../../../dbcore/spec/a11y-baseline.json');
+// 契约路径，优先级：
+//   1. web/contracts/a11y/a11y-baseline.json（vendored 副本，CI 自包含）
+//   2. dbcore/spec/a11y-baseline.json（本地工作区兄弟仓）
+function contractPath(): string {
+  const vendored = join(here, '../../contracts/a11y/a11y-baseline.json');
+  if (existsSync(vendored)) return vendored;
+  return join(here, '../../../../dbcore/spec/a11y-baseline.json');
+}
 
-const contract = JSON.parse(readFileSync(CONTRACT_PATH, 'utf8')) as {
+const contract = JSON.parse(readFileSync(contractPath(), 'utf8')) as {
   version: number;
   rules: { id: string; applies_to: string[]; min_ratio?: number }[];
 };

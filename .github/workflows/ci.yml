@@ -102,7 +102,12 @@ jobs:
           cache-dependency-path: go/go.sum
       - name: drift check (spec ↔ rust ↔ go ↔ ts, docs ↔ source)
         working-directory: tools/genprotocol
-        run: sh "$GITHUB_WORKSPACE/.github/scripts/gate.sh" sh -c 'go run . ts --check && go run . check && go run . ops --check && go run . docs'
+        # shim 删除后本仓无本地 spec/；genprotocol 从 vendored 契约根加载
+        # （contracts/spec = workspace-spec/migrated 的副本，随仓提交，CI 自包含）。
+        # 在 run 脚本里 export，$GITHUB_WORKSPACE 由 Actions 直接提供。
+        run: |
+          export POLYDB_SPEC_ROOT="$GITHUB_WORKSPACE/contracts/spec"
+          sh "$GITHUB_WORKSPACE/.github/scripts/gate.sh" sh -c 'go run . ts --check && go run . check && go run . ops --check && go run . docs'
       - name: vector oracle (independent ground truth)
         # The shared vector corpora used to have their `expected` written by
         # one of the two implementations, so the two ends only checked "am I

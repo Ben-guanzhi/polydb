@@ -563,10 +563,7 @@ async fn p14_comments_reported() {
     );
 
     let cols = c.list_columns(&schema, "p14").await.unwrap();
-    let note = cols
-        .iter()
-        .find(|x| x.name == "note")
-        .expect("note column");
+    let note = cols.iter().find(|x| x.name == "note").expect("note column");
     assert_eq!(
         note.comment.as_deref(),
         Some("column comment"),

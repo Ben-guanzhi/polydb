@@ -822,9 +822,8 @@ mod tests {
     fn zero_row_guard_vectors_agree() {
         // 共享向量路径：优先本地 polydb/spec/vectors，独立产品仓无本地 spec 时由
         // POLYDB_SPEC_ROOT 指向契约根（如 workspace-spec/migrated）。
-        let mut vector_path =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../spec/vectors/zero-row-guard.json");
+        let mut vector_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../spec/vectors/zero-row-guard.json");
         if let Ok(roots) = std::env::var("POLYDB_SPEC_ROOT") {
             vector_path = std::path::PathBuf::from(roots).join("vectors/zero-row-guard.json");
         }
@@ -842,7 +841,11 @@ mod tests {
                 params: vec![],
                 expect_affected: c["expect_affected"].as_u64().expect("expect_affected"),
                 allow_zero: c["allow_zero"].as_bool().expect("allow_zero"),
-                table: if has_predicate { "t".into() } else { String::new() },
+                table: if has_predicate {
+                    "t".into()
+                } else {
+                    String::new()
+                },
                 where_clause: if has_predicate {
                     "id = ?".into()
                 } else {
