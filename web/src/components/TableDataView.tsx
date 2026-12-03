@@ -9,8 +9,12 @@ import { toCsv, toTsv, toJson, toNdjson, toMarkdown, toSqlInsert, toInClause, do
 import ContextMenu, { type ContextMenuEntry } from './ContextMenu';
 import CellPreviewPanel from './CellPreview';
 import { asBlobValue, blobIdOfRef, blobLabel } from '../lib/blobValue';
+import { mapCell, mapPage } from '../bindings/webGrid';
 
 // ─── M11 表数据浏览器（behavior.md §13）：服务端分页/排序/过滤 ───
+
+// viewGrid 是表单元格的视图形状（由 Web 薄绑定 mapPage/mapCell 从服务端网格
+// 纯形状映射得到）。产品只负责 UI 状态（编辑/FK/变更队列），网格值→视图形状委托给绑定。
 
 const PAGE_SIZES = [50, 200, 1000];
 
@@ -369,6 +373,15 @@ export default function TableDataView({ connId, kind, schema, table, onOpenSql, 
   const rows = result?.rows ?? [];
   const hasMore = result?.has_more ?? false;
 
+  // ─── Web 薄绑定：网格形状映射（纯形状映射，无业务逻辑）───────────────
+  // 把服务端网格结果映射为前端视图形状，由绑定负责值→视图单元格形状转换。
+  // 产品层只保留 UI 状态（编辑/FK/变更队列），网格值→视图形状委托给绑定。
+  const viewGrid = mapPage({
+    columns,
+    rows,
+    isPrimaryKeyColumns: pkCols,
+  });
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       {/* 工具栏 */}
@@ -560,7 +573,9 @@ export default function TableDataView({ connId, kind, schema, table, onOpenSql, 
                             </span>
                           ) : (
                             <>
-                              {formatCell(val)}
+                              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {displayCellText(colName, val)}
+                              </span>
                               {fk && onOpenFiltered && (
                                 <button
                                   className="btn-ico"
@@ -614,7 +629,7 @@ export default function TableDataView({ connId, kind, schema, table, onOpenSql, 
                             ) : vals[col.name] === null || vals[col.name] === undefined ? (
                               <span style={{ color: 'var(--muted)', fontStyle: 'italic' }}>{isPk ? 'DEFAULT' : ''}</span>
                             ) : (
-                              formatCell(vals[col.name])
+                              displayCellText(col.name, vals[col.name] ?? null)
                             )}
                           </td>
                         );
@@ -715,4 +730,11 @@ function formatCell(v: unknown): string {
     try { return JSON.stringify(v); } catch { return String(v); }
   }
   return String(v);
+}
+
+// displayCellText 用 Web 薄绑定把单个单元格值映射为展示文本（纯形状映射，无业务逻辑）。
+// 仅用于普通展示路径；编辑态、FK、NULL 等特殊语义仍由产品层控制。
+function displayCellText(colName: string, val: Value): string {
+  const cell = mapCell(colName, val);
+  return cell.text;
 }
