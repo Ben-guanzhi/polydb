@@ -109,6 +109,8 @@ func normalizeProviderCfg(cfg *providerFileConfig) (map[string]bool, []procEntry
 }
 
 // procListsEqual 判断两条进程条目列表是否等价（同序同内容）。
+//
+//nolint:unused // retained for provider config equivalence checks
 func procListsEqual(a, b []procEntry) bool {
 	if len(a) != len(b) {
 		return false

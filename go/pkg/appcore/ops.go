@@ -160,7 +160,7 @@ func (a *AppCore) kernelDriver(ctx context.Context, id string) (dbc.Driver, erro
 	if err != nil {
 		return nil, err
 	}
-	var drv dbcore.Driver = c.Driver()
+	drv := c.Driver()
 	if kd, ok := drv.(dbcore.KernelDriver); ok {
 		if k, ok := kd.KernelDriver(); ok {
 			if kd2, ok := k.(dbc.Driver); ok {

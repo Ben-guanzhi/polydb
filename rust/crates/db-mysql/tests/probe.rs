@@ -695,7 +695,7 @@ async fn m14_comments_reported() {
         return;
     };
     let schema = "polydb_probe_m14";
-    let setup = vec![
+    let setup = [
         format!("DROP DATABASE IF EXISTS {schema}"),
         format!("CREATE DATABASE {schema}"),
         format!(

@@ -75,6 +75,7 @@ func (p *ProtocolDriver) BrowseRowsCount(ctx context.Context, schema, table stri
 
 // ─── shared translation helpers (dbcore request/value → polydb) ───
 
+//nolint:unused // shared protocol translation helper retained for adapters
 func pageOffset(page, pageSize int) int {
 	if pageSize <= 0 {
 		return 0
@@ -86,6 +87,7 @@ func pageOffset(page, pageSize int) int {
 	return (p - 1) * pageSize
 }
 
+//nolint:unused // shared protocol translation helper retained for adapters
 func mapFilterOp(op dbc.FilterOp) protocol.FilterOperator {
 	switch op {
 	case dbc.FilterEq:
@@ -110,6 +112,7 @@ func mapFilterOp(op dbc.FilterOp) protocol.FilterOperator {
 	return protocol.FilterOpEq
 }
 
+//nolint:unused // shared protocol translation helper retained for adapters
 func browseResultToDBCore(r *protocol.TableRowsResult, total uint64) *dbc.TableRowsResult {
 	cols := make([]dbc.ColumnInfo, len(r.Columns))
 	for i, c := range r.Columns {

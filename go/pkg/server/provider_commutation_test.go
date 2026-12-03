@@ -65,6 +65,7 @@ func newCommSimulator() *commSimulator {
 	return &commSimulator{pending: map[string]bool{}}
 }
 
+//nolint:unused // test simulator hook
 func (s *commSimulator) register(q string) {
 	s.pending[q] = true
 }
