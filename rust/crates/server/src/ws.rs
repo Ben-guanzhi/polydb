@@ -634,7 +634,10 @@ impl Session {
         let reliance_guard = match provider_key.as_deref() {
             Some(key) => {
                 if let Err(e) = self.broker.check_and_acquire(key) {
-                    let _ = self.send(ServerMessage::QueryError { query_id, error: e });
+                    let _ = self.send(ServerMessage::QueryError {
+                        query_id,
+                        error: *e,
+                    });
                     return;
                 }
                 // §16.9.2 step 2：必须在 register_in_flight / QueryStarted

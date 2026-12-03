@@ -244,19 +244,19 @@ impl DriverBroker {
     /// 窗口，破坏 Thm 71 的 resolution coherence：校验通过后 provider 被撤回，
     /// 查询仍会绑到一个已消失的 fiber。这里一次加锁完成三件事：
     /// 存在性 → `granted_capabilities` 含 `Query` → `reliance += 1`。
-    pub fn check_and_acquire(&self, key: &str) -> Result<(), PolyDBError> {
+    pub fn check_and_acquire(&self, key: &str) -> Result<(), Box<PolyDBError>> {
         let mut g = self.inner.write();
         let fiber = g.fibers.get_mut(key).ok_or_else(|| {
-            PolyDBError::new(
+            Box::new(PolyDBError::new(
                 codes::DRIVER_NOT_AVAILABLE,
                 format!("provider key not registered: {key}"),
-            )
+            ))
         })?;
         if !fiber.granted.contains(&DriverCapability::Query) {
-            return Err(PolyDBError::new(
+            return Err(Box::new(PolyDBError::new(
                 codes::PERMISSION_DENIED,
                 format!("provider {key} is not granted the 'query' capability"),
-            ));
+            )));
         }
         fiber.reliance += 1;
         Ok(())

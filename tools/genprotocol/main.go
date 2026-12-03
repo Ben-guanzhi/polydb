@@ -91,16 +91,25 @@ func productRoot() string {
 
 // specRoot 定位契约根目录（含 schemas/common.json），用于四门禁加载契约。
 //
-// 解耦（2026-12-02）：默认仍用产品仓内的 spec/（过渡期兼容本地 genprotocol 行为）；
-// 设置 POLYDB_SPEC_ROOT 环境变量后指向任意契约根（如 workspace-spec/migrated），
-// 让 polydb-server 等独立产品仓能在无本地 spec 的仓里跑四门禁。
+// shim 已删除：依次尝试 POLYDB_SPEC_ROOT、仓内 vendored contracts/spec、
+// 兄弟仓 workspace-spec/migrated，最后回退历史 spec/ 以保留诊断信息。
+// 本地与 CI 默认均应命中仓内 vendored 契约，不再依赖已删除的 polydb/spec。
 func specRoot() string {
 	if env := os.Getenv("POLYDB_SPEC_ROOT"); env != "" {
 		if _, err := os.Stat(filepath.Join(env, "schemas", "common.json")); err == nil {
 			return env
 		}
 	}
-	return filepath.Join(productRoot(), "spec")
+	root := productRoot()
+	for _, candidate := range []string{
+		filepath.Join(root, "contracts", "spec"),
+		filepath.Join(root, "..", "workspace-spec", "migrated"),
+	} {
+		if _, err := os.Stat(filepath.Join(candidate, "schemas", "common.json")); err == nil {
+			return candidate
+		}
+	}
+	return filepath.Join(root, "spec")
 }
 
 // repoRoot 返回产品仓根（用于定位 rust/go/ts 产物目录）。
