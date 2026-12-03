@@ -639,8 +639,8 @@ mod tests {
                 }
             }
             let want = DriverBroker::new();
-            for k in 0..2 {
-                for &op in &net[k] {
+            for ops in &net {
+                for &op in ops {
                     apply_thm_op(&want, op);
                 }
             }
