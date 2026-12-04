@@ -159,9 +159,14 @@ jobs:
         # golangci-lint-action v6 parses the requested version with a
         # pre-v2.0 scheme and rejects "v2.13.2"; v7 is the action that
         # supports golangci-lint v2.x.
+        #
+        # 版本须与 go.mod 的 Go 版本匹配：v2.13.2 的 typecheck 只能解码
+        # export data version 4，而 Go 1.27 起产出 version 5，直接报
+        # "cannot decode internal/goarch, export data version 5 is greater
+        # than maximum supported version 4"。v2.15.0 是当前最新版。
         uses: golangci/golangci-lint-action@v7
         with:
-          version: v2.13.2
+          version: v2.15.0
           working-directory: go
       - name: vet
         working-directory: go
