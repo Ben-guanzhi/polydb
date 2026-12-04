@@ -55,7 +55,7 @@ func TestProcessEndpointForwardsResults(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if hub.ProviderEndpoint("proc:ok") == nil {
-		t.Fatal("provider process did not attach after hello")
+		t.Fatalf("provider process did not attach after hello; provider stderr: %v", ep.StderrTail())
 	}
 
 	// exec：结果经 stdio 回到宿主。

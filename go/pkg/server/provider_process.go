@@ -156,7 +156,12 @@ type ProcessEndpoint struct {
 	cmdLine string
 	// onDead 回调：进程不可达时通知 hub 移除登记（§16.13.4）。
 	onDead func()
+	// stderrTail 是进程最近写出的 stderr 行（诊断用，见 logLoop）。
+	stderrTail []string
 }
+
+// providerStderrTailLines 是保留的 provider stderr 行数上限。
+const providerStderrTailLines = 32
 
 // NewProcessEndpoint 拉起一个 provider 进程并建立 stdio 通道。
 //
@@ -422,12 +427,30 @@ func parseCapabilities(names []string) ([]protocol.DriverCapability, bool) {
 }
 
 // logLoop 把进程的 stderr 接到宿主日志（stdout 只承载协议帧）。
+//
+// 保留最后几行 stderr：provider 起不来时（沙箱 rlimit、初始化失败、flag 错
+// 误）唯一的线索就在这里，而它此前被完全丢弃——CI 上只能看到
+// "provider process did not attach after hello"，无从判断根因。
 func (e *ProcessEndpoint) logLoop(stderr io.Reader) {
 	sc := bufio.NewScanner(stderr)
 	for sc.Scan() {
-		// provider 的日志不是协议帧，只做诊断用途。
-		_ = sc.Text()
+		line := sc.Text()
+		e.mu.Lock()
+		e.stderrTail = append(e.stderrTail, line)
+		if len(e.stderrTail) > providerStderrTailLines {
+			e.stderrTail = e.stderrTail[len(e.stderrTail)-providerStderrTailLines:]
+		}
+		e.mu.Unlock()
 	}
+}
+
+// StderrTail 返回 provider 进程最近写出的 stderr 行（诊断用；空切片表示无输出）。
+func (e *ProcessEndpoint) StderrTail() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]string, len(e.stderrTail))
+	copy(out, e.stderrTail)
+	return out
 }
 
 // waitLoop 回收子进程（不留僵尸，§16.13.4）。
