@@ -113,6 +113,11 @@ func startGoBackendWithConfigFile(t *testing.T, cfgPath string) *Backend {
 	// 初始白名单为空：由文件首次读取覆盖。
 	t.Setenv("POLYDB_PROVIDER_CONFIG_FILE", cfgPath)
 	t.Setenv("POLYDB_PROVIDER_CONFIG_POLL_MS", "200")
+	// provider 按 §16.16.2 自限 RLIMIT_AS（默认 512 MiB）。Go 运行时在 Linux
+	// 上预留的虚拟地址空间足以把初始化逼到 mmap 失败，进程无 hello 直接死掉，
+	// 表现为 "provider process ... never became ready"。契约测试验证的是
+	// provider 协议与对账行为，不是沙箱上限本身，故放宽到不会误伤运行时的值。
+	t.Setenv("POLYDB_PROVIDER_MEM_MB", "4096")
 	srv := server.NewWithToken(appcore.New(db, kr), "")
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() {
@@ -136,6 +141,9 @@ func startRustBackendWithConfigFile(t *testing.T, cfgPath string) (*Backend, err
 		"POLYDB_DATA_DIR="+t.TempDir(),
 		"POLYDB_PROVIDER_CONFIG_FILE="+cfgPath,
 		"POLYDB_PROVIDER_CONFIG_POLL_MS=200",
+		// 同 startGoBackendWithConfigFile：避免 §16.16.2 的默认 512 MiB
+		// RLIMIT_AS 在 CI 上把 provider 逼死在初始化阶段。
+		"POLYDB_PROVIDER_MEM_MB=4096",
 	)
 	var out strings.Builder
 	cmd.Stdout = &out
@@ -192,6 +200,9 @@ func startGoBackendWithPolicy(t *testing.T, token string, allow []string, provid
 	if len(providerProcs) > 0 {
 		t.Setenv("POLYDB_PROVIDER_PROCS", strings.Join(providerProcs, ","))
 	}
+	// 同 startGoBackendWithConfigFile：避免 §16.16.2 的默认 512 MiB
+	// RLIMIT_AS 在 CI 上把 provider 逼死在初始化阶段。
+	t.Setenv("POLYDB_PROVIDER_MEM_MB", "4096")
 	srv := server.NewWithToken(appcore.New(db, kr), token)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(func() {
@@ -270,6 +281,9 @@ func startRustBackendWithPolicy(t *testing.T, token string, allow []string, prov
 		"POLYDB_DATA_DIR="+t.TempDir(),
 		"POLYDB_PROVIDER_ALLOW="+strings.Join(allow, ","),
 		"POLYDB_PROVIDER_PROCS="+strings.Join(providerProcs, ","),
+		// 同 startGoBackendWithConfigFile：避免 §16.16.2 的默认 512 MiB
+		// RLIMIT_AS 在 CI 上把 provider 逼死在初始化阶段。
+		"POLYDB_PROVIDER_MEM_MB=4096",
 	)
 	if token != "" {
 		cmd.Env = append(cmd.Env, "POLYDB_SERVER_TOKEN="+token)

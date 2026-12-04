@@ -73,6 +73,11 @@ jobs:
         working-directory: rust
         # polydb-gui holds no tests but is still linked, so the X11 headers
         # above cover both GUI crates.
+        env:
+          # ui-gui 的 zero_row_guard_vectors_agree 读共享向量语料
+          # （vectors/zero-row-guard.json）。shim 删除后本仓无本地 spec/，
+          # 测试改由 POLYDB_SPEC_ROOT 指路，未设时直接 panic。
+          POLYDB_SPEC_ROOT: ${{ github.workspace }}/contracts/spec
         run: sh "$GITHUB_WORKSPACE/.github/scripts/gate.sh" cargo test --workspace
 
   go:
