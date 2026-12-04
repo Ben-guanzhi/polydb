@@ -108,12 +108,12 @@ func (o *cmpOverlay) loadSchemas(side int) tea.Cmd {
 
 func (o *cmpOverlay) targets() (protocol.SchemaDiffTarget, protocol.SchemaDiffTarget) {
 	return protocol.SchemaDiffTarget{
-			ConnectionID: protocol.ConnectionID(o.conns[o.srcConn].ID),
-			Schema:       o.srcSchema,
-		}, protocol.SchemaDiffTarget{
-			ConnectionID: protocol.ConnectionID(o.conns[o.tgtConn].ID),
-			Schema:       o.tgtSchema,
-		}
+		ConnectionID: protocol.ConnectionID(o.conns[o.srcConn].ID),
+		Schema:       o.srcSchema,
+	}, protocol.SchemaDiffTarget{
+		ConnectionID: protocol.ConnectionID(o.conns[o.tgtConn].ID),
+		Schema:       o.tgtSchema,
+	}
 }
 
 func (o *cmpOverlay) loadDiff() tea.Cmd {
