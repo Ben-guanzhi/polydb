@@ -18,6 +18,13 @@ import (
 // -race 下更慢。产物放在临时目录，测试结束自动清理。
 func buildTestProvider(t *testing.T) string {
 	t.Helper()
+	// provider 启动时按 §16.16.2 自限 RLIMIT_AS（默认 512 MiB，由宿主环境变量
+	// 下发）。Go 运行时在 Linux 上会预留可观的虚拟地址空间（arena + 每 P 的
+	// 缓存），512 MiB 在 CI 的 Ubuntu runner 上会把初始化阶段就逼到 mmap 失败
+	// ——进程无 stderr、无 hello 直接死掉。本测试验证的是 provider 协议与
+	// 生命周期，不是沙箱上限本身（该上限目前无独立用例），因此这里把上限
+	// 调到不会误伤运行时的值，避免测试因与自身目标无关的原因红掉。
+	t.Setenv("POLYDB_PROVIDER_MEM_MB", "4096")
 	name := "polydb-provider"
 	if runtime.GOOS == "windows" {
 		// Windows 的 exec 对无扩展名的文件不执行（只按 PATH 查找）。
