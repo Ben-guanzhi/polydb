@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mapCell, mapPage } from './webGrid';
+import { mapCell, mapPage, mapChunk, newGridChunkState } from './webGrid';
 import type { ResultColumn, Value } from '../api';
 
 describe('web grid binding (TableDataView 网格形状映射)', () => {
@@ -47,5 +47,46 @@ describe('web grid binding (TableDataView 网格形状映射)', () => {
     expect(view.rows[0][0].kind).toBe('int');
     expect(view.rows[0][1].text).toBe('alice');
     expect(view.hasMore).toBe(true);
+  });
+
+  // ===== 增量行映射（v3 #12）=====
+  it('mapChunk 流式映射跨块行，首块带列后续忽略', () => {
+    const columns: ResultColumn[] = [
+      { name: 'id', type: 'int' },
+      { name: 'name', type: 'string' },
+    ];
+    const state = newGridChunkState();
+    let pushed = 0;
+    const sink = (rows: any[][]) => { pushed += rows.length; };
+    const r1 = mapChunk(state, {
+      columns,
+      isPrimaryKeyColumns: ['id'],
+      rows: [[{ intValue: '1' }, { stringValue: 'alice' }]],
+    }, sink);
+    expect(r1).toBeNull();
+    const r2 = mapChunk(state, {
+      columns: [{ name: 'other', type: 'string' }], // 中途换列必须被忽略
+      rows: [[{ intValue: '2' }, { stringValue: 'bob' }]],
+      done: true,
+    }, sink);
+    expect(r2).toBeNull();
+    expect(state.rows).toBe(2);
+    expect(state.done).toBe(true);
+    expect(pushed).toBe(2);
+    expect(state.columns.map((c) => c.name)).toEqual(['id', 'name']);
+  });
+
+  it('mapChunk 首块缺列返回错误（不猜）', () => {
+    const state = newGridChunkState();
+    const err = mapChunk(state, { rows: [[{ intValue: '1' }]] }, () => {});
+    expect(err).toBeInstanceOf(Error);
+    expect(state.seenFirst).toBe(false);
+  });
+
+  it('mapChunk sink 拒绝时停止推送', () => {
+    const columns: ResultColumn[] = [{ name: 'id', type: 'int' }];
+    const state = newGridChunkState();
+    mapChunk(state, { columns, rows: [[{ intValue: '1' }]] }, () => false);
+    expect(state.rows).toBe(0);
   });
 });

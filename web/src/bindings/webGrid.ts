@@ -167,3 +167,67 @@ export function formatInt(n: string): string {
   if (s.startsWith("-")) s = s.slice(1);
   return s === "" ? "0" : s;
 }
+
+// ===== 增量行映射原语（v3 #10/#12）：MapChunk / RowSink =====
+//
+// 与 mapPage 的关系：纯新增。mapPage 映射整页（browseRows 一次返回全页）；
+// mapChunk 映射流式到达的块（streamExecute + 协议 v2 chunk 帧）。
+// 不消费新 API 的调用方零影响。
+//
+// 五绑定对称语义：首块带列形状，后续块列形状被忽略（中途换列会让已渲染行
+// 错位）；sink 错误停止推送；失败不计行数。
+
+export interface GridChunk {
+  // 列形状只在首块有意义，且必须非空——没有列的映射结果无法被渲染端对齐。
+  columns?: ResultColumn[];
+  isPrimaryKeyColumns?: string[];
+  rows: Value[][];
+  done?: boolean;
+}
+
+export interface GridChunkState {
+  columns: Array<ColumnView>;
+  rows: number;
+  done: boolean;
+  seenFirst: boolean;
+}
+
+export function newGridChunkState(): GridChunkState {
+  return { columns: [], rows: 0, done: false, seenFirst: false };
+}
+
+// GridChunkSink 接收一批已映射的行。返回 false 表示消费方拒绝，流应停止。
+export type GridChunkSink = (rows: Array<Array<CellView>>) => boolean | void;
+
+// mapChunk 把一块服务端流式结果映射为网格视图行并推给 sink。
+// 首块缺列时返回 error（不猜、不沿用）；后续块的 columns 一律忽略，
+// 与 Go/Rust/web 绑定严格对齐。
+export function mapChunk(state: GridChunkState, chunk: GridChunk, sink: GridChunkSink): Error | null {
+  if (!state || !sink) return new Error("bindings/web: missing state or sink");
+  if (!state.seenFirst) {
+    if (!chunk.columns || chunk.columns.length === 0) {
+      return new Error("bindings/web: first chunk must carry columns");
+    }
+    state.columns = chunk.columns.map((c) => ({
+      name: c.name,
+      type: c.type,
+      width: 0,
+      isPrimaryKey: chunk.isPrimaryKeyColumns?.includes(c.name) ?? false,
+    }));
+    state.seenFirst = true;
+  }
+  if (!chunk.rows || chunk.rows.length === 0) {
+    if (chunk.done) state.done = true;
+    return null;
+  }
+  const colNames = state.columns.map((c) => c.name);
+  const mapped = chunk.rows.map((row) => {
+    const rowMap: ServerRow = {};
+    colNames.forEach((name, i) => { rowMap[name] = row[i] ?? null; });
+    return mapRow(rowMap);
+  });
+  if (sink(mapped) === false) return null; // sink 拒绝：停止，不计行数
+  state.rows += mapped.length;
+  if (chunk.done) state.done = true;
+  return null;
+}
