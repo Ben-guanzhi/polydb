@@ -16,7 +16,7 @@ func TestProbeTimeKindRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 
 	const ddl = "CREATE TABLE probe_ts (id INTEGER, at TIMESTAMP)"
 	if _, err := c.Execute(ctx, ddl); err != nil {

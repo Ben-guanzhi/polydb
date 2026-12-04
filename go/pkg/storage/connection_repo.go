@@ -103,7 +103,7 @@ func (r *ConnectionRepository) Update(id string, req *protocol.UpdateConnectionR
 	if err != nil {
 		return protocol.ConnectionInfo{}, fmt.Errorf("begin update: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	row := tx.QueryRow("SELECT "+connColumns+" FROM connections WHERE id = ?", id)
 	existing, err := scanConnection(row)

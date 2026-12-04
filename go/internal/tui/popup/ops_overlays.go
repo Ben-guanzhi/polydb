@@ -296,10 +296,10 @@ func init() {
 		}
 		req := protocol.GenDataRequest{Table: parts[0]}
 		if len(parts) > 1 {
-			fmt.Sscanf(parts[1], "%d", &req.Rows)
+			_, _ = fmt.Sscanf(parts[1], "%d", &req.Rows)
 		}
 		if len(parts) > 2 {
-			fmt.Sscanf(parts[2], "%d", &req.Seed)
+			_, _ = fmt.Sscanf(parts[2], "%d", &req.Seed)
 		}
 		n, err := cli.GenerateTestData(context.Background(), id, &req)
 		if err != nil {

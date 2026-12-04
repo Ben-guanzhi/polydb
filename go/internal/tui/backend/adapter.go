@@ -445,7 +445,8 @@ func inferDTypeFromSample(sample []any) tuidata.DType {
 			continue
 		}
 		// 整数与浮点可共存（都算数值）；其余组合说明列类型不一致。
-		if !((kind == 2 || kind == 3) && (k == 2 || k == 3)) {
+		// 德摩根等价：非数值 kind 或 非数值 k 即类型不一致。
+		if (kind != 2 && kind != 3) || (k != 2 && k != 3) {
 			return tuidata.TypeString
 		}
 		kind = 3

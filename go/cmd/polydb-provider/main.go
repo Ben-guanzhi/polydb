@@ -139,7 +139,7 @@ func main() {
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	out := bufio.NewWriter(os.Stdout)
-	defer out.Flush()
+	defer func() { _ = out.Flush() }()
 	// stdout 的写锁：exec 并发处理后响应可能乱序到达，必须串行化写入
 	//（newline-delimited JSON-RPC 的帧边界靠整行写入保证）。
 	var outMu sync.Mutex
@@ -256,7 +256,7 @@ func main() {
 		case methodShutdown:
 			write(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: raw(`{"ok":true}`)})
 			outMu.Lock()
-			out.Flush()
+			_ = out.Flush()
 			outMu.Unlock()
 			return
 		default:
