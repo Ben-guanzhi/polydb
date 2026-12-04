@@ -406,6 +406,9 @@ impl ProviderEndpoint for ProcessEndpoint {
 }
 
 /// decode_exec_result 把 provider 的响应帧映射成结果或错误（§16.13.3）。
+// 返回的 Err 变体包含映射后的错误详情（属于协议映射结果，保持错误结构不变），
+// 其体积受 result_large_err 约束，此处显式放行（与 go 侧错误映射同形）。
+#[allow(clippy::result_large_err)]
 fn decode_exec_result(frame: &JsonValue) -> Result<QueryResult, PolyDBError> {
     if let Some(err) = frame.get("error") {
         let msg = err

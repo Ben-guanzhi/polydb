@@ -102,14 +102,12 @@ pub(crate) struct Attached {
     pub(crate) retiring: AtomicBool,
     /// 该执行端登记时的 key（降级通知要用）。
     key: String,
-    /// §16.18 witnessed coeffect（Thm 47）：实例可互换，多实例并存。
-    commutative: bool,
 }
 
 /// 一次在途转发。`endpoint` 是**投递时**的执行端（补偿经它，§16.12.1）；
 /// `attached` 是它在 attached 表中的登记（在途计数记在它身上）。
 #[derive(Debug)]
-struct Pending {
+pub(crate) struct Pending {
     result_tx: oneshot::Sender<ProviderOutcome>,
     endpoint: Arc<dyn ProviderEndpoint>,
     attached: Arc<Attached>,
@@ -245,6 +243,9 @@ impl ProviderHub {
     ///
     /// §16.18 多实例：commutative key（witnessed，Thm 47）的新端点**并存**——
     /// 旧端点不退役，同 key 按轮询分派；同端点重复 attach 幂等。
+    // 返回的错误含参数校验结果，体积受 result_large_err 约束（协议映射固有形态），
+    // 显式放行（错误结构不变）。
+    #[allow(clippy::result_large_err)]
     pub fn attach(
         &self,
         key: String,
@@ -275,7 +276,6 @@ impl ProviderHub {
                 inflight: AtomicUsize::new(0),
                 retiring: AtomicBool::new(false),
                 key,
-                commutative: true,
             }));
             return Ok(sorted_keys(&map));
         }
@@ -288,7 +288,6 @@ impl ProviderHub {
             inflight: AtomicUsize::new(0),
             retiring: AtomicBool::new(false),
             key,
-            commutative: false,
         })];
         Ok(sorted_keys(&map))
     }
@@ -297,6 +296,9 @@ impl ProviderHub {
     ///
     /// §16.18：commutative key 只移除**本端点**的实例；列表非空则 key 仍可用
     ///（continuous availability），不向其余实例发补偿。
+    // 返回的错误含参数校验结果，体积受 result_large_err 约束（协议映射固有形态），
+    // 显式放行（错误结构不变）。
+    #[allow(clippy::result_large_err)]
     pub fn detach(&self, key: &str, endpoint_id: u64) -> Result<Vec<String>, PolyDBError> {
         let mut map = self.attached.lock().expect("attached poisoned");
         let Some(list) = map.get_mut(key) else {
@@ -394,7 +396,6 @@ impl ProviderHub {
                     inflight: AtomicUsize::new(1),
                     retiring: AtomicBool::new(false),
                     key: String::new(),
-                    commutative: false,
                 })
             }
         };

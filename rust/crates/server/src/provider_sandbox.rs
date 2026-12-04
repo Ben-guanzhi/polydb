@@ -5,7 +5,7 @@
 //!   - 生命周期绑定：宿主死 → provider 必死（Windows Job Object
 //!     KILL_ON_JOB_CLOSE；Unix 进程组 + provider 自检父进程）。
 //!   - 资源上限：内存（Windows Job 内存限制；Unix provider 自限 RLIMIT_AS）。
-//! 不承诺（§16.16.3）：文件系统/网络访问隔离、恶意进程防御、CPU 硬限。
+//!   - 不承诺（§16.16.3）：文件系统/网络访问隔离、恶意进程防御、CPU 硬限。
 
 /// provider 进程的默认内存上限（MiB，§16.16.2）。
 pub const PROVIDER_DEFAULT_MEM_MB: u64 = 512;
@@ -37,9 +37,8 @@ mod windows_impl {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectA, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, JOBOBJECT_BASIC_LIMIT_INFORMATION,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_ALL_ACCESS};
 
@@ -57,7 +56,7 @@ mod windows_impl {
     ) -> Result<Box<dyn FnOnce() + Send>, String> {
         // Child 的原始句柄是私有字段：按 PID 打开（沙箱需要 PROCESS_ALL_ACCESS
         // 以便 Assign 与后续 Terminate）。
-        let proc_handle: HANDLE = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, child.id() as u32) };
+        let proc_handle: HANDLE = unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, child.id()) };
         if proc_handle == 0 {
             return Err("open provider process failed".to_string());
         }

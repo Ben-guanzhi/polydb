@@ -10,7 +10,7 @@
 //!   进程表 +条目 → activating（spawn）；−条目 → deactivating（kill + Revoke）
 //!   命令变更 → deactivating + activating；不变 → neutral（无动作）
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -19,7 +19,7 @@ use super::provider_hub::ProviderHub;
 
 /// providerFileConfig 是配置文件的形态（§16.19.1）。
 #[derive(Debug, Deserialize, Default)]
-struct ProviderFileConfig {
+pub(crate) struct ProviderFileConfig {
     #[serde(default)]
     allow: Vec<String>,
     #[serde(default)]
@@ -42,7 +42,7 @@ fn read_provider_config_file(path: &str) -> Option<ProviderFileConfig> {
 /// procEntry 是对账视角下的一条进程条目。匹配键 = (key, cmd)（§16.19.3：
 /// 同 key 多实例由条目列表区分，命令相同的条目互为多实例）。
 #[derive(Debug, PartialEq, Eq, Hash, Clone)]
-struct ProcEntry {
+pub(crate) struct ProcEntry {
     key: String,
     cmd: String,
 }

@@ -1079,14 +1079,15 @@ impl PolyDBApp {
                             .into_any_element(),
                     );
                 }
-                for i in start..end {
-                    let s = &script.statements[i];
-                    let txt = cmp_stmt_line(s, i, if i == cur { "▸" } else { " " }, failed_ix, &th);
+                for (i, s) in script.statements[start..end].iter().enumerate() {
+                    let gi = start + i;
+                    let txt =
+                        cmp_stmt_line(s, gi, if gi == cur { "▸" } else { " " }, failed_ix, &th);
                     body.push(
-                        cmp_list_row(("cmp-stmt", i), i == cur, &th)
+                        cmp_list_row(("cmp-stmt", gi), gi == cur, &th)
                             .child(txt)
                             .on_click(cx.listener(move |this, _ev: &ClickEvent, _window, cx| {
-                                this.cmp_set_cur(i, cx);
+                                this.cmp_set_cur(gi, cx);
                             }))
                             .into_any_element(),
                     );
@@ -1104,10 +1105,15 @@ impl PolyDBApp {
                 if r.total == 0 {
                     body.push(cmp_line("  （空）", th.fg_dim, 11.5).into_any_element());
                 }
-                for i in 0..r.total.min(CMP_RB_ROWS) {
+                for (i, stmt) in script
+                    .rollback
+                    .iter()
+                    .enumerate()
+                    .take(r.total.min(CMP_RB_ROWS))
+                {
                     body.push(
                         cmp_plain_row(&th)
-                            .child(cmp_stmt_line(&script.rollback[i], i, " ", failed_ix, &th))
+                            .child(cmp_stmt_line(stmt, i, " ", failed_ix, &th))
                             .into_any_element(),
                     );
                 }
