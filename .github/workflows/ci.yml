@@ -18,6 +18,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # rust/crates/db-mssql 的 catalog_contract 测试读兄弟仓
+      # ../../../../dbcore/spec/vectors/catalog-contract.json（内核契约向量，
+      # 本仓不复制）。CI 需把 dbcore checkout 到兄弟目录，否则 fixture 不存在。
+      - name: check out dbcore (sibling, for catalog contract vectors)
+        env:
+          DBCORE_TOKEN: ${{ secrets.DBCORE_CHECKOUT_TOKEN }}
+        run: |
+          set -eu
+          dest="$(dirname "$GITHUB_WORKSPACE")/dbcore"
+          if [ -n "${DBCORE_TOKEN:-}" ]; then
+            hdr="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$DBCORE_TOKEN" | base64 -w0)"
+            git -c "http.extraheader=$hdr" clone --depth 1 https://github.com/Ben-guanzhi/dbcore.git "$dest"
+          else
+            git clone --depth 1 https://github.com/Ben-guanzhi/dbcore.git "$dest"
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -93,11 +108,12 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          # Pinned, not floated: pkg/protocol's fastpath tests assert byte
-          # equality against encoding/json, and Go changed its invalid-UTF-8
-          # replacement behaviour between 1.25 and 1.27, which made
-          # TestAppendJSONStringMatchesEncodingJSON and
-          # TestValueConstructorsMatchJSONMarshal fail on CI only.
+          # 版本由 go/go.mod 决定（当前 1.27.4）。pkg/protocol 的 fastpath 测试
+          # 以 encoding/json 为参考实现逐字节对拍，而 Go 在 1.26→1.27 之间改了
+          # 非法 UTF-8 的替换输出形态（1.26 输出 \ufffd 转义，1.27 输出原始
+          # U+FFFD 字节）。本仓 appendJSONString 跟随 1.27 的形态，因此 go.mod
+          # 必须 >= 1.27，否则 TestAppendJSONStringMatchesEncodingJSON 与
+          # TestValueConstructorsMatchJSONMarshal 会在 CI 上红。
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
       - name: drift check (spec ↔ rust ↔ go ↔ ts, docs ↔ source)
@@ -149,9 +165,16 @@ jobs:
           working-directory: go
       - name: vet
         working-directory: go
+        env:
+          # pkg/changes 等读共享向量语料（spec/vectors/*.json）。shim 删除后本仓
+          # 无本地 spec/，改由 contracts/spec（随仓提交的 workspace-spec 副本）
+          # 提供，因此必须显式指路，否则 TestZeroRowGuardVectors 直接 Fatal。
+          POLYDB_SPEC_ROOT: ${{ github.workspace }}/contracts/spec
         run: sh "$GITHUB_WORKSPACE/.github/scripts/gate.sh" go vet ./...
       - name: test
         working-directory: go
+        env:
+          POLYDB_SPEC_ROOT: ${{ github.workspace }}/contracts/spec
         run: sh "$GITHUB_WORKSPACE/.github/scripts/gate.sh" go test ./...
 
   web:
