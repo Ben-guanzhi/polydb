@@ -7,12 +7,40 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  # v4 #11 / ws-release v3 三通道声明（push/PR 按 stable；定时 nightly）。
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel (stable/beta/nightly)'
+        required: false
+        default: 'stable'
+        type: choice
+        options: [stable, beta, nightly]
+  schedule:
+    - cron: '41 15 * * *'   # 每日 23:41 Asia/Shanghai，nightly 契约 + 容器冒烟
+
+env:
+  RELEASE_CHANNEL: ${{ inputs.channel || (github.event_name == 'schedule' && 'nightly') || 'stable' }}
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  channel:
+    name: channel policy
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve channel and compatibility promise
+        run: |
+          c="${RELEASE_CHANNEL}"
+          case "$c" in
+            stable)  echo "channel=$c promise=stable; compatibility promise" >> "$GITHUB_OUTPUT" ;;
+            beta)    echo "channel=$c promise=preview; limited compatibility guarantee" >> "$GITHUB_OUTPUT" ;;
+            nightly) echo "channel=$c promise=no compatibility promise; nightly builds only" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::invalid channel $c"; exit 1 ;;
+          esac
+
   rust:
     name: Rust (fmt / clippy / test)
     runs-on: ubuntu-24.04
