@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	charm.land/bubbletea/v2 v2.0.8
 	charm.land/lipgloss/v2 v2.0.5
-	github.com/Ben-guanzhi/dbcore v0.18.5
+	github.com/Ben-guanzhi/dbcore v0.21.0
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
@@ -62,8 +62,6 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-// Local dev wiring for the shared dbcore module (DB-CORE-CONTRACT.md consolidation).
-// dbcore is currently unpublished at its placeholder path github.com/Ben-guanzhi/dbcore,
-// so a relative replace points at the workspace sibling. BEFORE any release / clone
-// from nothing, publish dbcore (real path + tag) and replace this with a versioned
-// `require github.com/Ben-guanzhi/dbcore vX.Y.Z` (see fynequery's tableprosql pattern).
+// dbcore is consumed via versioned require (no local replace). The earlier
+// relative replace was removed when dbcore became publishable at its real
+// path github.com/Ben-guanzhi/dbcore; do not reintroduce one.
