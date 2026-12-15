@@ -1,0 +1,3 @@
+
+# Build artifacts (hygiene: never commit binaries)
+*.exe
