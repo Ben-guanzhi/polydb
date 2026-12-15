@@ -14,7 +14,7 @@
   三语言向量测试（Go / TS / Rust）✅。
 - 权威契约源：`workspace-spec/migrated/`（18 份契约，MANIFEST 自校验通过）。
   各产品线经 `POLYDB_SPEC_ROOT` 指向它。
-- 备份仍在 `D:\tools\db\.scratch\backup-polydb-20261201.bundle`（13.57 MB，可恢复）。
+- 备份在 `dev-assets/ARCHIVE/backup-polydb-20261201.bundle`（13.57 MB，可恢复；2026-12-11 从 `.scratch` 移入）。
 - 唯一不可逆点已执行；如需回滚，从备份恢复 `polydb` 仓。
 
 ---

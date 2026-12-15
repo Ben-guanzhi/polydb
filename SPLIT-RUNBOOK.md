@@ -10,7 +10,7 @@
 
 - **涉及层级**：L0（workspace-spec 契约）、L4（polydb Web / Server 产品线）。L1–L3 不涉及。
 - **前置前提（本地已满足，需复核）**：
-  1. polydb 完整备份已做并验证可恢复（`D:\tools\db\.scratch\backup-polydb-20261201.bundle`，13.57 MB）。
+  1. polydb 完整备份已做并验证可恢复（`dev-assets/ARCHIVE/backup-polydb-20261201.bundle`，13.57 MB；2026-12-11 从 `.scratch` 移入）。
   2. 本地 subtree split 演练通过（web `039c80c` / 119 文件、go `d41739c` / 375 文件，入口文件完整）。
   3. 5 个前置条件核对（本 runbook §3 附核查表）。
 
@@ -22,7 +22,7 @@
 
 | # | 条件 | 核查命令/位置 | 期望 |
 |---|---|---|---|
-| 1 | 备份已做 | `D:\tools\db\.scratch\backup-polydb-20261201.bundle` 存在 | 13.57 MB，`git bundle list-heads` 含 `refs/heads/main` |
+| 1 | 备份已做 | `dev-assets/ARCHIVE/backup-polydb-20261201.bundle` 存在（2026-12-11 从 `.scratch` 移入） | 13.57 MB，`git bundle list-heads` 含 `refs/heads/main` |
 | 2 | 备份可恢复 | `git clone <bundle> <临时目录>` → HEAD 与 `polydb HEAD` 一致，web/go 文件数一致 | ✅ |
 | 3 | shim 两发布周期 | `polydb` 有 ≥1 个 tag、`workspace-spec` 有 ≥1 个覆盖 shim 存续期的 tag（见 §4） | ✅ 待打 tag |
 | 4 | 目标仓存在 | `GET /repos/Ben-guanzhi/polydb-web` 与 `polydb-server` | 若 404 属正常（待建） |
